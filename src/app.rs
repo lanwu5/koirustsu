@@ -506,6 +506,66 @@ pub enum CustomApplyPart {
     RenderAll,
 }
 
+fn custom_apply_label(part: CustomApplyPart) -> &'static str {
+    use CustomApplyPart::*;
+    match part {
+        FaceBodyHair => "All: Face + Body + Hair",
+        FaceBody => "Face + Body",
+        FaceHair => "Face + Hair",
+        BodyHair => "Body + Hair",
+        FaceAll => "Face: All",
+        FaceShape => "Face Shape: All",
+        FaceHeadSkin => "Head & Skin",
+        FaceEyebrow => "Eyebrows",
+        FaceEyes => "Eyes",
+        FaceNose => "Nose",
+        FaceLips => "Lips/Mouth",
+        FaceMakeup => "Makeup",
+        BodyAll => "Body: All",
+        BodyShape => "Body Shape: All",
+        BodyBust => "Bust",
+        BodySkin => "Body Skin (All)",
+        BodyPaint => "Body Paint",
+        BodyNipples => "Nipples",
+        BodyHairLow => "Underhair & Nails",
+        HairAll => "Hair: All",
+        HairFront => "Hair Front",
+        HairBack => "Hair Back",
+        HairSide => "Hair Side",
+        HairExt => "Hair Ext",
+        HairColor => "Hair Color Only",
+        HairStyleOnly => "Hair Style Only",
+        ShapeOutline => "Face Outline",
+        ShapeJaw => "Jaw/Chin",
+        ShapeCheek => "Cheek Shape",
+        ShapeEyebrow => "Eyebrow Shape",
+        ShapeEye => "Eye Shape",
+        ShapeNose => "Nose Shape",
+        ShapeMouth => "Mouth Shape",
+        ShapeEar => "Ear Shape",
+        FaceHeadType => "Head Type",
+        FaceSkinType => "Face Skin Type",
+        FaceSkinDetail => "Face Skin Detail",
+        CheekGloss => "Cheek Gloss",
+        BodySkinColor => "Body Skin Color",
+        BodySkinDetail => "Body Skin Detail",
+        BodySkinGloss => "Body Skin Gloss",
+        Sunburn => "Sunburn",
+        BodyShapeHeadNeck => "Body Height/Head/Neck",
+        BodyShapeBust => "Body Bust Shape",
+        BodyShapeTorso => "Body Torso",
+        BodyShapeWaistHip => "Body Waist/Hip",
+        BodyShapeButt => "Body Butt",
+        BodyShapeLegs => "Body Legs",
+        BodyShapeArms => "Body Arms",
+        MatEditorAll => "Material Editor",
+        AbmAll => "ABMX Bone Modifiers",
+        PushupAll => "Pushup",
+        OverlaysAll => "Overlays (KCOX/KSOX)",
+        RenderAll => "All Render/Material",
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CardSortMode {
     Path,
@@ -2120,6 +2180,12 @@ impl KoiRustsuApp {
                 self.mesh_dirty = true;
                 self.trigger_backend_extract();
                 crate::logger::info("card", format!("applied custom {part:?} from {}", path.display()));
+                let now = self.start_time.elapsed().as_secs_f32();
+                self.capture_toast = Some((
+                    format!("Applied: {}", custom_apply_label(part)),
+                    false,
+                    now + 2.2,
+                ));
             }
             Err(e) => crate::logger::error("card", format!("apply custom failed: {e}")),
         }
@@ -3915,14 +3981,14 @@ impl KoiRustsuApp {
                                                             ui.separator();
                                                             if ui.button("Shape: All 脸/五官滑块").clicked() { h = Some(CustomApplyPart::FaceShape); }
                                                             ui.menu_button("Shape parts (分部位)", |ui| {
-                                                                if ui.button("Face Outline 脸型轮廓 (0-5)").clicked() { h = Some(CustomApplyPart::ShapeOutline); ui.close_menu(); }
-                                                                if ui.button("Jaw / Chin 下颌下巴 (6-13)").clicked() { h = Some(CustomApplyPart::ShapeJaw); ui.close_menu(); }
-                                                                if ui.button("Cheek 脸颊 (14-18)").clicked() { h = Some(CustomApplyPart::ShapeCheek); ui.close_menu(); }
-                                                                if ui.button("Eyebrow Shape 眉形 (19-23)").clicked() { h = Some(CustomApplyPart::ShapeEyebrow); ui.close_menu(); }
-                                                                if ui.button("Eye Shape 眼型 (24-37)").clicked() { h = Some(CustomApplyPart::ShapeEye); ui.close_menu(); }
-                                                                if ui.button("Nose Shape 鼻型 (38-40)").clicked() { h = Some(CustomApplyPart::ShapeNose); ui.close_menu(); }
-                                                                if ui.button("Mouth Shape 嘴型 (41-46)").clicked() { h = Some(CustomApplyPart::ShapeMouth); ui.close_menu(); }
-                                                                if ui.button("Ear Shape 耳型 (47-51)").clicked() { h = Some(CustomApplyPart::ShapeEar); ui.close_menu(); }
+                                                                if ui.button("Face Outline 脸型轮廓 (0-5)").clicked() { h = Some(CustomApplyPart::ShapeOutline); }
+                                                                if ui.button("Jaw / Chin 下颌下巴 (6-13)").clicked() { h = Some(CustomApplyPart::ShapeJaw); }
+                                                                if ui.button("Cheek 脸颊 (14-18)").clicked() { h = Some(CustomApplyPart::ShapeCheek); }
+                                                                if ui.button("Eyebrow Shape 眉形 (19-23)").clicked() { h = Some(CustomApplyPart::ShapeEyebrow); }
+                                                                if ui.button("Eye Shape 眼型 (24-37)").clicked() { h = Some(CustomApplyPart::ShapeEye); }
+                                                                if ui.button("Nose Shape 鼻型 (38-40)").clicked() { h = Some(CustomApplyPart::ShapeNose); }
+                                                                if ui.button("Mouth Shape 嘴型 (41-46)").clicked() { h = Some(CustomApplyPart::ShapeMouth); }
+                                                                if ui.button("Ear Shape 耳型 (47-51)").clicked() { h = Some(CustomApplyPart::ShapeEar); }
                                                             });
                                                             if ui.button("Head Type 头型").clicked() { h = Some(CustomApplyPart::FaceHeadType); }
                                                             if ui.button("Face Skin Type 脸部皮肤类型").clicked() { h = Some(CustomApplyPart::FaceSkinType); }
@@ -3934,7 +4000,7 @@ impl KoiRustsuApp {
                                                             if ui.button("Nose (鼻子)").clicked() { h = Some(CustomApplyPart::FaceNose); }
                                                             if ui.button("Lips/Mouth (嘴/唇)").clicked() { h = Some(CustomApplyPart::FaceLips); }
                                                             if ui.button("Makeup (妆)").clicked() { h = Some(CustomApplyPart::FaceMakeup); }
-                                                            if let Some(p) = h { hit = Some(p); ui.close_menu(); }
+                                                            if let Some(p) = h { hit = Some(p); }
                                                         });
                                                         ui.menu_button("Body", |ui| {
                                                             let mut h: Option<CustomApplyPart> = None;
@@ -3942,13 +4008,13 @@ impl KoiRustsuApp {
                                                             ui.separator();
                                                             if ui.button("Shape: All 体型滑块").clicked() { h = Some(CustomApplyPart::BodyShape); }
                                                             ui.menu_button("Shape parts (分部位)", |ui| {
-                                                                if ui.button("Height/Head/Neck 身高头颈 (0-3)").clicked() { h = Some(CustomApplyPart::BodyShapeHeadNeck); ui.close_menu(); }
-                                                                if ui.button("Bust 胸部 (4-13)").clicked() { h = Some(CustomApplyPart::BodyShapeBust); ui.close_menu(); }
-                                                                if ui.button("Torso 躯干 (14-19)").clicked() { h = Some(CustomApplyPart::BodyShapeTorso); ui.close_menu(); }
-                                                                if ui.button("Waist/Hip 腰臀 (20-24)").clicked() { h = Some(CustomApplyPart::BodyShapeWaistHip); ui.close_menu(); }
-                                                                if ui.button("Butt 臀部 (25-26)").clicked() { h = Some(CustomApplyPart::BodyShapeButt); ui.close_menu(); }
-                                                                if ui.button("Legs 腿 (27-35)").clicked() { h = Some(CustomApplyPart::BodyShapeLegs); ui.close_menu(); }
-                                                                if ui.button("Arms 手臂 (36-43)").clicked() { h = Some(CustomApplyPart::BodyShapeArms); ui.close_menu(); }
+                                                                if ui.button("Height/Head/Neck 身高头颈 (0-3)").clicked() { h = Some(CustomApplyPart::BodyShapeHeadNeck); }
+                                                                if ui.button("Bust 胸部 (4-13)").clicked() { h = Some(CustomApplyPart::BodyShapeBust); }
+                                                                if ui.button("Torso 躯干 (14-19)").clicked() { h = Some(CustomApplyPart::BodyShapeTorso); }
+                                                                if ui.button("Waist/Hip 腰臀 (20-24)").clicked() { h = Some(CustomApplyPart::BodyShapeWaistHip); }
+                                                                if ui.button("Butt 臀部 (25-26)").clicked() { h = Some(CustomApplyPart::BodyShapeButt); }
+                                                                if ui.button("Legs 腿 (27-35)").clicked() { h = Some(CustomApplyPart::BodyShapeLegs); }
+                                                                if ui.button("Arms 手臂 (36-43)").clicked() { h = Some(CustomApplyPart::BodyShapeArms); }
                                                             });
                                                             if ui.button("Bust (胸部)").clicked() { h = Some(CustomApplyPart::BodyBust); }
                                                             if ui.button("Skin Color 肤色").clicked() { h = Some(CustomApplyPart::BodySkinColor); }
@@ -3959,7 +4025,7 @@ impl KoiRustsuApp {
                                                             if ui.button("Paint (涂装)").clicked() { h = Some(CustomApplyPart::BodyPaint); }
                                                             if ui.button("Nipples (乳头)").clicked() { h = Some(CustomApplyPart::BodyNipples); }
                                                             if ui.button("Underhair & Nails (下毛/指甲)").clicked() { h = Some(CustomApplyPart::BodyHairLow); }
-                                                            if let Some(p) = h { hit = Some(p); ui.close_menu(); }
+                                                            if let Some(p) = h { hit = Some(p); }
                                                         });
                                                         ui.menu_button("Hair", |ui| {
                                                             let mut h: Option<CustomApplyPart> = None;
@@ -3972,7 +4038,7 @@ impl KoiRustsuApp {
                                                             ui.separator();
                                                             if ui.button("Color only (只换发色)").clicked() { h = Some(CustomApplyPart::HairColor); }
                                                             if ui.button("Style only (只换发型)").clicked() { h = Some(CustomApplyPart::HairStyleOnly); }
-                                                            if let Some(p) = h { hit = Some(p); ui.close_menu(); }
+                                                            if let Some(p) = h { hit = Some(p); }
                                                         });
                                                         ui.menu_button("Render / Material", |ui| {
                                                             let mut h: Option<CustomApplyPart> = None;
@@ -3982,12 +4048,17 @@ impl KoiRustsuApp {
                                                             if ui.button("Overlays (KCOX/KSOX 贴图)").clicked() { h = Some(CustomApplyPart::OverlaysAll); }
                                                             ui.separator();
                                                             if ui.button("All Render/Material").clicked() { h = Some(CustomApplyPart::RenderAll); }
-                                                            if let Some(p) = h { hit = Some(p); ui.close_menu(); }
+                                                            if let Some(p) = h { hit = Some(p); }
                                                         });
                                                         if let Some(p) = hit {
                                                             action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), p));
-                                                            ui.close_menu();
                                                         }
+                                                        ui.separator();
+                                                        ui.label(
+                                                            RichText::new("可连续点选 · 点空白处关闭")
+                                                                .size(10.0)
+                                                                .color(Color32::from_rgb(150, 160, 185)),
+                                                        );
                                                     });
                                                 }
                                                 CatalogKind::Coordinates => {
