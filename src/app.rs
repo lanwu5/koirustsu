@@ -639,6 +639,7 @@ pub struct KoiRustsuApp {
     char_head_y: f32,
     char_height_ratio: f32,
     pending_audit_warnings: Option<Vec<String>>,
+    missing_mods: std::collections::BTreeMap<String, Vec<String>>,
     console_open: bool,
     console_filter: String,
     console_min_level: u8,
@@ -1004,6 +1005,7 @@ impl KoiRustsuApp {
             char_head_y: 1.48,
             char_height_ratio: 1.0,
             pending_audit_warnings: None,
+            missing_mods: std::collections::BTreeMap::new(),
             console_open: false,
             console_filter: String::new(),
             console_min_level: 0,
@@ -1850,6 +1852,22 @@ impl KoiRustsuApp {
                             self.rig = Some(assets);
                             if !resp.uncensors.is_empty() {
                                 self.available_uncensors = resp.uncensors;
+                            }
+                            self.missing_mods.clear();
+                            for w in &resp.warnings {
+                                if let Some(rest) = w.strip_prefix("missing_mod ") {
+                                    let mut it = rest.split_whitespace();
+                                    let tag = it.next().unwrap_or("").to_string();
+                                    let mut guid = String::new();
+                                    for tok in it {
+                                        if let Some(g) = tok.strip_prefix("mod=") {
+                                            guid = g.to_string();
+                                        }
+                                    }
+                                    if !guid.is_empty() {
+                                        self.missing_mods.entry(guid).or_default().push(tag);
+                                    }
+                                }
                             }
                             self.pending_audit_warnings = Some(resp.warnings);
                             self.backend_status = "Koikatsu abdata".into();
@@ -5842,6 +5860,34 @@ impl KoiRustsuApp {
         }
     }
 
+    fn draw_missing_mods_banner(&self, ctx: &egui::Context) {
+        if self.missing_mods.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("missing_mods_banner"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 54.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(70, 22, 22, 235))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(255, 120, 120)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Missing mods:").strong().color(Color32::from_rgb(255, 170, 170)));
+                            for (guid, tags) in &self.missing_mods {
+                                ui.label(
+                                    RichText::new(format!("{guid} x{}", tags.len()))
+                                        .color(Color32::from_rgb(255, 220, 180)),
+                                )
+                                .on_hover_text(format!("Slots: {}", tags.join(", ")));
+                            }
+                        });
+                    });
+            });
+    }
+
     fn draw_outfit_tab(&mut self, ui: &mut egui::Ui) {
         let cname = COORDINATE_NAMES.get(self.coord_idx).copied().unwrap_or("Outfit");
         ui.horizontal(|ui| {
@@ -8115,6 +8161,7 @@ impl eframe::App for KoiRustsuApp {
         }
 
         self.draw_top_bar(ctx);
+        self.draw_missing_mods_banner(ctx);
         self.draw_left_panel(ctx);
         self.draw_right_panel(ctx);
         self.draw_pose_browser_window(ctx);
