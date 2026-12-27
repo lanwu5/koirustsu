@@ -640,7 +640,7 @@ pub struct KoiRustsuApp {
     char_height_ratio: f32,
     pending_audit_warnings: Option<Vec<String>>,
     missing_mods: std::collections::BTreeMap<String, Vec<String>>,
-    mod_dl_rx: Option<std::sync::mpsc::Receiver<(String, bool, String)>>,
+    mod_dl_rx: Option<std::sync::mpsc::Receiver<(String, bool, String, String)>>,
     mod_dl_msg: Option<(String, bool)>,
     console_open: bool,
     console_filter: String,
@@ -5946,7 +5946,7 @@ impl KoiRustsuApp {
                 .arg("--guid")
                 .arg(&guid)
                 .output();
-            let (ok, msg) = match out {
+            let (ok, msg, fb) = match out {
                 Ok(o) => {
                     let s = String::from_utf8_lossy(&o.stdout).into_owned();
                     let line = s
@@ -5957,11 +5957,18 @@ impl KoiRustsuApp {
                         .trim()
                         .to_string();
                     let ok = line.contains("\"ok\": true") || line.contains("\"ok\":true");
-                    (ok, line.chars().take(240).collect::<String>())
+                    let val: Option<serde_json::Value> = serde_json::from_str(&line).ok();
+                    let fb = val
+                        .as_ref()
+                        .and_then(|v| v.get("fallback_tg").and_then(|x| x.as_str()))
+                        .or_else(|| val.as_ref().and_then(|v| v.get("fallback_page").and_then(|x| x.as_str())))
+                        .unwrap_or("")
+                        .to_string();
+                    (ok, line.chars().take(240).collect::<String>(), fb)
                 }
-                Err(e) => (false, format!("spawn failed: {e}")),
+                Err(e) => (false, format!("spawn failed: {e}"), String::new()),
             };
-            let _ = tx.send((guid, ok, msg));
+            let _ = tx.send((guid, ok, msg, fb));
         });
     }
 
@@ -5970,22 +5977,36 @@ impl KoiRustsuApp {
             Some(rx) => match rx.try_recv() {
                 Ok(v) => Some(v),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((String::new(), false, "channel closed".to_string())),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((String::new(), false, "channel closed".to_string(), String::new())),
             },
             None => None,
         };
-        if let Some((guid, ok, msg)) = res {
+        if let Some((guid, ok, msg, fb)) = res {
             self.mod_dl_rx = None;
             crate::logger::info("mod-dl", format!("{guid}: ok={ok} {msg}"));
             if ok {
                 self.mod_dl_msg = Some((format!("Downloaded {guid}. Reloading assets..."), false));
                 self.reload_assets_now();
             } else {
-                let url = format!("https://koikatsucards.com/mod_library?q={}", url_encode_component(&guid));
-                crate::logger::info("mod-dl", format!("fallback open {url} ({msg})"));
-                let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+                let (url, what) = if !fb.is_empty() {
+                    (fb.clone(), if fb.contains("t.me/") { "Telegram post" } else { "KK Archive page" })
+                } else {
+                    (format!("https://koikatsucards.com/mod_library?q={}", url_encode_component(&guid)), "KK Archive search")
+                };
+                let target = if let Some(rest) = url.strip_prefix("https://t.me/") {
+                    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+                    if parts.len() >= 2 {
+                        format!("tg://resolve?domain={}&post={}", parts[0], parts[1])
+                    } else {
+                        url.clone()
+                    }
+                } else {
+                    url.clone()
+                };
+                crate::logger::info("mod-dl", format!("fallback open {target} ({msg})"));
+                let _ = std::process::Command::new("cmd").args(["/C", "start", "", &target]).spawn();
                 self.mod_dl_msg = Some((
-                    format!("Not in public modpack; opened KK Archive search for {guid} in your browser"),
+                    format!("Not in public modpack; opened {what} for {guid} ({url})"),
                     true,
                 ));
             }

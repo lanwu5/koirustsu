@@ -102,6 +102,29 @@ def manifest_guid(zf):
             return (m.group(1).strip() if m else '')
     return ''
 
+def fallback_lookup(guid):
+    """When the GUID is not in the public modpack, look it up on KK Archive and return (archive_page, telegram_url)."""
+    q = urllib.parse.quote(guid)
+    search_url = 'https://koikatsucards.com/mod_library?q=' + q
+    try:
+        html = fetch_text(search_url)
+    except Exception:
+        return search_url, ''
+    m = re.search(r'href="(/mod_library/\d+-[^"#?]+)"', html)
+    if not m:
+        return search_url, ''
+    page = urllib.parse.urljoin('https://koikatsucards.com', m.group(1))
+    tg = ''
+    try:
+        ph = fetch_text(page)
+        tm = re.search(r'href="(https?://t\.me/[^"]+)"', ph) or re.search(r'href="(tg://[^"]+)"', ph)
+        if tm:
+            tg = tm.group(1)
+    except Exception:
+        pass
+    return page, tg
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--mods-dir', required=True)
@@ -122,6 +145,9 @@ def main():
         cands.sort(key=lambda un: (0 if un[1].lower().startswith('[' + guid_low.split('.')[0].lower() + ']') else 1, len(un[1])))
         if not cands:
             out['message'] = 'not found in public Sideloader Modpack index'
+            page, tg = fallback_lookup(a.guid)
+            out['fallback_page'] = page
+            out['fallback_tg'] = tg
             print(json.dumps(out)); return
         dl_dir = os.path.join(a.mods_dir, '_downloaded')
         os.makedirs(dl_dir, exist_ok=True)
