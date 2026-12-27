@@ -3334,6 +3334,28 @@ impl RigAssets {
                     diag_id, mesh.meta.mesh_name, ymin, ymax, xzmax, sv.pos.x, sv.pos.y, sv.pos.z, wb.join(","), mesh.meta.local_pos[0], mesh.meta.local_pos[1], mesh.meta.local_pos[2]
                 );
             }
+            if !has_skin && !mesh.vertices.is_empty() {
+                let mut ymin = f32::INFINITY;
+                let mut ymax = f32::NEG_INFINITY;
+                let mut xzmax = 0.0f32;
+                for sv in &mesh.vertices {
+                    let wp = fallback_parent.transform_point3(sv.pos);
+                    if wp.y < ymin {
+                        ymin = wp.y;
+                    }
+                    if wp.y > ymax {
+                        ymax = wp.y;
+                    }
+                    let axz = wp.x.abs().max(wp.z.abs());
+                    if axz > xzmax {
+                        xzmax = axz;
+                    }
+                }
+                eprintln!(
+                    "[skin-diag2] id={} mesh={} ymin={:.3} ymax={:.3} xzmax={:.3} noskin=1",
+                    diag_id, mesh.meta.mesh_name, ymin, ymax, xzmax
+                );
+            }
         }
         // Fast zero-allocation path when no blendshapes apply (body, clothes, hair, all accessories!)
         let use_blendshapes = !mesh.meta.blendshapes.is_empty() && !blendshape_weights.is_empty();
@@ -5461,6 +5483,21 @@ impl RigAssets {
                     let parent_mat = resolve_acc_parent_mat(&ap.parent_key, &world_map)
                         .or_else(|| world_map.get("cf_j_head").copied())
                         .unwrap_or(head_mat);
+                    if std::env::var_os("KOIRUSTSU_SKIN_DIAG").is_some()
+                        && ap.parent_key.to_ascii_lowercase().contains("headtop")
+                    {
+                        let (_, rq, tp) = decompose_trs_safe(parent_mat);
+                        let headm = world_map.get("cf_j_head").copied().unwrap_or(Mat4::IDENTITY);
+                        let (_, hq, hp) = decompose_trs_safe(headm);
+                        let direct = world_map.get(&ap.parent_key).is_some();
+                        match world_map.get("a_n_headtop").copied() {
+                            Some(tm) => {
+                                let (_, tq, tpp) = decompose_trs_safe(tm);
+                                eprintln!("[acc-parent] slot={} key={} direct={} parent_pos=({:.3},{:.3},{:.3}) parent_q=({:.3},{:.3},{:.3},{:.3}) head_pos=({:.3},{:.3},{:.3}) head_q=({:.3},{:.3},{:.3},{:.3}) a_n_headtop=pos({:.3},{:.3},{:.3}) q({:.3},{:.3},{:.3},{:.3})", slot, ap.parent_key, direct, tp.x, tp.y, tp.z, rq.x, rq.y, rq.z, rq.w, hp.x, hp.y, hp.z, hq.x, hq.y, hq.z, hq.w, tpp.x, tpp.y, tpp.z, tq.x, tq.y, tq.z, tq.w);
+                            }
+                            None => eprintln!("[acc-parent] slot={} key={} direct={} parent_pos=({:.3},{:.3},{:.3}) parent_q=({:.3},{:.3},{:.3},{:.3}) head_pos=({:.3},{:.3},{:.3}) head_q=({:.3},{:.3},{:.3},{:.3}) a_n_headtop=NONE", slot, ap.parent_key, direct, tp.x, tp.y, tp.z, rq.x, rq.y, rq.z, rq.w, hp.x, hp.y, hp.z, hq.x, hq.y, hq.z, hq.w),
+                        }
+                    }
                     let move_trs = (
                         Vec3::from(ap.add_move[0]) * 0.01,
                         Self::unity_euler_to_quat(Vec3::from(ap.add_move[1])),

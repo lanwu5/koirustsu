@@ -65,6 +65,9 @@ pub(crate) struct AppConfig {
     pub show_camera_presets: bool,
     pub card_sort_mode: String,
     pub card_sort_desc: bool,
+    pub ui_font_scale: f32,
+    pub ui_text_color: [f32; 3],
+    pub ui_panel_bg: [f32; 3],
     pub reset_outfit_on_card_switch: bool,
     pub advanced_costumes: bool,
     pub advanced_filters: bool,
@@ -107,6 +110,9 @@ impl Default for AppConfig {
             show_camera_presets: false,
             card_sort_mode: "path".to_string(),
             card_sort_desc: false,
+            ui_font_scale: 1.0,
+            ui_text_color: [0.88, 0.90, 0.95],
+            ui_panel_bg: [0.07, 0.082, 0.118],
             reset_outfit_on_card_switch: true,
             advanced_costumes: false,
             advanced_filters: false,
@@ -676,6 +682,9 @@ pub struct KoiRustsuApp {
     rec_last_frame_t: f32,
     bg_rgba_cache: Option<(PathBuf, u32, u32, Vec<u8>)>,
     capture_toast: Option<(String, bool, f32)>,
+    ui_font_scale: f32,
+    ui_text_color: [f32; 3],
+    ui_panel_bg: [f32; 3],
 }
 
 fn feather_icon<'a>(src: egui::ImageSource<'a>, size: f32, tint: Color32) -> egui::Image<'a> {
@@ -687,7 +696,7 @@ fn feather_icon<'a>(src: egui::ImageSource<'a>, size: f32, tint: Color32) -> egu
 impl KoiRustsuApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        Self::apply_modern_theme(&cc.egui_ctx);
+        Self::apply_modern_theme(&cc.egui_ctx, 1.0, [0.88, 0.90, 0.95], [0.07, 0.082, 0.118]);
 
         let render_state = cc
             .wgpu_render_state
@@ -953,6 +962,9 @@ impl KoiRustsuApp {
             body_visible: true,
             show_cloth_state_menu: cfg.show_cloth_state_menu,
             show_camera_presets: cfg.show_camera_presets,
+            ui_font_scale: cfg.ui_font_scale.clamp(0.7, 1.8),
+            ui_text_color: cfg.ui_text_color,
+            ui_panel_bg: cfg.ui_panel_bg,
             show_acc_main: true,
             show_acc_sub: true,
             gaze_mode: cfg.gaze_mode,
@@ -1063,6 +1075,9 @@ impl KoiRustsuApp {
             show_camera_presets: self.show_camera_presets,
             card_sort_mode: self.card_browser.sort_mode.key().to_string(),
             card_sort_desc: self.card_browser.sort_desc,
+            ui_font_scale: self.ui_font_scale,
+            ui_text_color: self.ui_text_color,
+            ui_panel_bg: self.ui_panel_bg,
             reset_outfit_on_card_switch: self.reset_outfit_on_card_switch,
             advanced_costumes: self.advanced_costumes,
             advanced_filters: self.advanced_filters,
@@ -1108,6 +1123,9 @@ impl KoiRustsuApp {
         self.card_browser.sort_desc = cfg.card_sort_desc;
         self.costume_browser.sort_mode = sort_mode;
         self.costume_browser.sort_desc = cfg.card_sort_desc;
+        self.ui_font_scale = cfg.ui_font_scale.clamp(0.7, 1.8);
+        self.ui_text_color = cfg.ui_text_color;
+        self.ui_panel_bg = cfg.ui_panel_bg;
         self.reset_outfit_on_card_switch = cfg.reset_outfit_on_card_switch;
         self.advanced_costumes = cfg.advanced_costumes;
         self.advanced_filters = cfg.advanced_filters;
@@ -1376,43 +1394,67 @@ impl KoiRustsuApp {
         }
     }
 
-    fn apply_modern_theme(ctx: &egui::Context) {
-        let mut fonts = egui::FontDefinitions::default();
-        for cjk_path in [
-            r"C:\Windows\Fonts\YuGothR.ttc",
-            r"C:\Windows\Fonts\msgothic.ttc",
-            r"C:\Windows\Fonts\meiryo.ttc",
-            r"C:\Windows\Fonts\msyh.ttc",
-        ] {
-            if let Ok(bytes) = std::fs::read(cjk_path) {
-                fonts.font_data.insert(
-                    "cjk_fallback".to_owned(),
-                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-                );
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .push("cjk_fallback".to_owned());
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Monospace)
-                    .or_default()
-                    .push("cjk_fallback".to_owned());
-                break;
+    fn apply_modern_theme(ctx: &egui::Context, font_scale: f32, text_srgb: [f32; 3], bg_srgb: [f32; 3]) {
+        static FONTS_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !FONTS_DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let mut fonts = egui::FontDefinitions::default();
+            for cjk_path in [
+                r"C:\Windows\Fonts\YuGothR.ttc",
+                r"C:\Windows\Fonts\msgothic.ttc",
+                r"C:\Windows\Fonts\meiryo.ttc",
+                r"C:\Windows\Fonts\msyh.ttc",
+            ] {
+                if let Ok(bytes) = std::fs::read(cjk_path) {
+                    fonts.font_data.insert(
+                        "cjk_fallback".to_owned(),
+                        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                    );
+                    fonts
+                        .families
+                        .entry(egui::FontFamily::Proportional)
+                        .or_default()
+                        .push("cjk_fallback".to_owned());
+                    fonts
+                        .families
+                        .entry(egui::FontFamily::Monospace)
+                        .or_default()
+                        .push("cjk_fallback".to_owned());
+                    break;
+                }
             }
+            ctx.set_fonts(fonts);
         }
-        ctx.set_fonts(fonts);
+
+        let px = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+        let bg = Color32::from_rgb(px(bg_srgb[0]), px(bg_srgb[1]), px(bg_srgb[2]));
+        let txt = Color32::from_rgb(px(text_srgb[0]), px(text_srgb[1]), px(text_srgb[2]));
 
         let mut style = (*ctx.style()).clone();
         style.visuals = egui::Visuals::dark();
-        style.visuals.panel_fill = Color32::from_rgba_unmultiplied(18, 21, 30, 240);
-        style.visuals.window_fill = Color32::from_rgba_unmultiplied(22, 25, 36, 248);
-        style.visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(28, 32, 46);
-        style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(212, 218, 232));
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(34, 39, 56);
-        style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(225, 230, 242));
-        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 55, 78);
+        style.visuals.panel_fill = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 240);
+        style.visuals.window_fill = Color32::from_rgb(
+            bg.r().saturating_add(4),
+            bg.g().saturating_add(4),
+            bg.b().saturating_add(6),
+        );
+        style.visuals.override_text_color = Some(txt);
+        style.visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(
+            bg.r().saturating_add(10),
+            bg.g().saturating_add(11),
+            bg.b().saturating_add(16),
+        );
+        style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, txt);
+        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(
+            bg.r().saturating_add(16),
+            bg.g().saturating_add(18),
+            bg.b().saturating_add(26),
+        );
+        style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, txt);
+        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(
+            bg.r().saturating_add(30),
+            bg.g().saturating_add(34),
+            bg.b().saturating_add(48),
+        );
         style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(255, 95, 158));
         style.visuals.widgets.active.bg_fill = Color32::from_rgb(255, 95, 158);
         style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 95, 158, 180);
@@ -1428,6 +1470,10 @@ impl KoiRustsuApp {
         style.spacing.item_spacing = Vec2::new(7.0, 6.0);
         style.spacing.button_padding = Vec2::new(9.0, 5.0);
         style.spacing.combo_height = 280.0;
+        let s = font_scale.clamp(0.7, 1.8);
+        for (_k, ts) in style.text_styles.iter_mut() {
+            ts.size = (ts.size * s).max(6.0);
+        }
         ctx.set_style(style);
     }
 
@@ -6154,6 +6200,29 @@ impl KoiRustsuApp {
         edit_srgb_rgb(ui, &mut self.static_bg_color);
         ui.add_space(8.0);
         ui.checkbox(&mut self.show_camera_presets, "Show Camera 1-5 Overlay");
+        ui.add_space(8.0);
+        ui.label(RichText::new("UI Appearance (Font & Background)").strong());
+        ui.horizontal(|ui| {
+            ui.label("Font Scale:");
+            ui.add(egui::Slider::new(&mut self.ui_font_scale, 0.7..=1.8).fixed_decimals(2));
+            if ui.small_button("Reset").clicked() {
+                self.ui_font_scale = 1.0;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("UI Text Color:");
+            edit_srgb_rgb(ui, &mut self.ui_text_color);
+            if ui.small_button("Reset").clicked() {
+                self.ui_text_color = [0.88, 0.90, 0.95];
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("UI Background Color:");
+            edit_srgb_rgb(ui, &mut self.ui_panel_bg);
+            if ui.small_button("Reset").clicked() {
+                self.ui_panel_bg = [0.07, 0.082, 0.118];
+            }
+        });
         ui.add_space(4.0);
         ui.checkbox(
             &mut self.reset_outfit_on_card_switch,
@@ -7968,6 +8037,7 @@ fn cover_uv(viewport: Vec2, tex_size: Vec2) -> egui::Rect {
 
 impl eframe::App for KoiRustsuApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        Self::apply_modern_theme(ctx, self.ui_font_scale.clamp(0.7, 1.8), self.ui_text_color, self.ui_panel_bg);
         let wants_kb = ctx.wants_keyboard_input();
         let toggle_console = ctx.input_mut(|i| {
             let pressed_tick = i.key_pressed(egui::Key::Backtick);
