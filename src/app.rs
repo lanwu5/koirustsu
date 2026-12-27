@@ -706,10 +706,18 @@ impl PickLayer {
     }
 }
 
+struct PickEdge {
+    a: u32,
+    b: u32,
+    tri0: u32,
+    tri1: i32, // -1 = boundary edge
+}
+
 struct PickMesh {
     layer: PickLayer,
     positions: Vec<Vec3>,
     indices: Vec<u32>,
+    edges: Vec<PickEdge>,
     aabb_min: Vec3,
     aabb_max: Vec3,
 }
@@ -2705,10 +2713,35 @@ impl KoiRustsuApp {
                 aabb_max = aabb_max.max(p);
                 positions.push(p);
             }
+            let mut edge_map: HashMap<(u32, u32), (u32, i32)> = HashMap::new();
+            let tri_count = sm.indices.len() / 3;
+            for t in 0..tri_count {
+                let i0 = sm.indices[t * 3];
+                let i1 = sm.indices[t * 3 + 1];
+                let i2 = sm.indices[t * 3 + 2];
+                for (ea, eb) in [(i0, i1), (i1, i2), (i2, i0)] {
+                    let key = if ea < eb { (ea, eb) } else { (eb, ea) };
+                    match edge_map.get_mut(&key) {
+                        Some(e) => {
+                            if e.1 < 0 {
+                                e.1 = t as i32;
+                            }
+                        }
+                        None => {
+                            edge_map.insert(key, (t as u32, -1));
+                        }
+                    }
+                }
+            }
+            let edges: Vec<PickEdge> = edge_map
+                .into_iter()
+                .map(|((a, b), (tri0, tri1))| PickEdge { a, b, tri0, tri1 })
+                .collect();
             self.pick_meshes.push(PickMesh {
                 layer,
                 positions,
                 indices: sm.indices.clone(),
+                edges,
                 aabb_min,
                 aabb_max,
             });
@@ -2716,6 +2749,72 @@ impl KoiRustsuApp {
         submeshes.push(build_floor_disc());
         self.renderer.set_meshes(&submeshes);
         self.mesh_dirty = false;
+    }
+
+    fn draw_acc_transform_ui(
+        ui: &mut egui::Ui,
+        salt: (&'static str, usize),
+        trs: &mut [[f32; 3]; 3],
+    ) -> bool {
+        let mut changed = false;
+        egui::Grid::new(salt)
+            .num_columns(2)
+            .spacing([6.0, 3.0])
+            .show(ui, |ui| {
+                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.label(
+                        RichText::new(format!("Pos {name}"))
+                            .size(10.5)
+                            .color(Color32::from_rgb(160, 170, 195)),
+                    );
+                    if ui
+                        .add(egui::DragValue::new(&mut trs[0][axis]).speed(0.1).fixed_decimals(2))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.label(
+                        RichText::new(format!("Rot {name}"))
+                            .size(10.5)
+                            .color(Color32::from_rgb(160, 170, 195)),
+                    );
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut trs[1][axis])
+                                .speed(1.0)
+                                .fixed_decimals(1)
+                                .suffix("°"),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.label(
+                        RichText::new(format!("Scale {name}"))
+                            .size(10.5)
+                            .color(Color32::from_rgb(160, 170, 195)),
+                    );
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut trs[2][axis])
+                                .speed(0.01)
+                                .range(0.01..=20.0)
+                                .fixed_decimals(3),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+            });
+        changed
     }
 
     fn pick_layer_label(&self, layer: &PickLayer) -> String {
@@ -2817,64 +2916,75 @@ impl KoiRustsuApp {
             return;
         };
         let painter = ui.painter_at(rect);
-        let mut min = Vec3::splat(f32::MAX);
-        let mut max = Vec3::splat(f32::MIN);
-        let mut found = false;
-        for pm in &self.pick_meshes {
-            if &pm.layer == layer {
-                min = min.min(pm.aabb_min);
-                max = max.max(pm.aabb_max);
-                found = true;
-            }
-        }
-        if found && rect.width() > 1.0 && rect.height() > 1.0 {
+        if rect.width() > 1.0 && rect.height() > 1.0 {
             let aspect = rect.width() / rect.height();
             let vp = self.camera.view_proj(aspect);
-            let corners = [
-                Vec3::new(min.x, min.y, min.z),
-                Vec3::new(max.x, min.y, min.z),
-                Vec3::new(min.x, max.y, min.z),
-                Vec3::new(max.x, max.y, min.z),
-                Vec3::new(min.x, min.y, max.z),
-                Vec3::new(max.x, min.y, max.z),
-                Vec3::new(min.x, max.y, max.z),
-                Vec3::new(max.x, max.y, max.z),
-            ];
-            let mut pts = [egui::Pos2::ZERO; 8];
-            let mut all_front = true;
-            for (i, c) in corners.iter().enumerate() {
-                let clip = vp * Vec4::new(c.x, c.y, c.z, 1.0);
-                if clip.w <= 0.001 {
-                    all_front = false;
-                    break;
+            let eye = self.camera.eye_pos();
+            let skip_boundary = matches!(layer, PickLayer::Hair(_));
+            let mut segments: Vec<(egui::Pos2, egui::Pos2)> = Vec::new();
+            for pm in &self.pick_meshes {
+                if &pm.layer != layer || pm.indices.len() < 3 {
+                    continue;
                 }
-                let ndc = clip.truncate() / clip.w;
-                pts[i] = egui::pos2(
-                    rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
-                    rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
-                );
+                let tri_count = pm.indices.len() / 3;
+                let mut front = vec![false; tri_count];
+                for t in 0..tri_count {
+                    let (i0, i1, i2) = (
+                        pm.indices[t * 3] as usize,
+                        pm.indices[t * 3 + 1] as usize,
+                        pm.indices[t * 3 + 2] as usize,
+                    );
+                    if let (Some(&a), Some(&b), Some(&c)) = (
+                        pm.positions.get(i0),
+                        pm.positions.get(i1),
+                        pm.positions.get(i2),
+                    ) {
+                        let n = (b - a).cross(c - a);
+                        front[t] = n.dot(eye - a) > 0.0;
+                    }
+                }
+                for e in &pm.edges {
+                    let is_sil = match e.tri1 {
+                        -1 => !skip_boundary,
+                        t1 => front[e.tri0 as usize] != front[t1 as usize],
+                    };
+                    if !is_sil {
+                        continue;
+                    }
+                    let (Some(&pa), Some(&pb)) = (
+                        pm.positions.get(e.a as usize),
+                        pm.positions.get(e.b as usize),
+                    ) else {
+                        continue;
+                    };
+                    let ca = vp * Vec4::new(pa.x, pa.y, pa.z, 1.0);
+                    let cb = vp * Vec4::new(pb.x, pb.y, pb.z, 1.0);
+                    if ca.w <= 0.001 || cb.w <= 0.001 {
+                        continue;
+                    }
+                    let na = ca.truncate() / ca.w;
+                    let nb = cb.truncate() / cb.w;
+                    let sa = egui::pos2(
+                        rect.left() + (na.x * 0.5 + 0.5) * rect.width(),
+                        rect.top() + (0.5 - na.y * 0.5) * rect.height(),
+                    );
+                    let sb = egui::pos2(
+                        rect.left() + (nb.x * 0.5 + 0.5) * rect.width(),
+                        rect.top() + (0.5 - nb.y * 0.5) * rect.height(),
+                    );
+                    if (sa - sb).length_sq() > 0.25 {
+                        segments.push((sa, sb));
+                    }
+                }
             }
-            if all_front {
-                let edges = [
-                    (0usize, 1usize),
-                    (2, 3),
-                    (4, 5),
-                    (6, 7),
-                    (0, 2),
-                    (1, 3),
-                    (4, 6),
-                    (5, 7),
-                    (0, 4),
-                    (1, 5),
-                    (2, 6),
-                    (3, 7),
-                ];
-                let stroke = Stroke::new(1.6, Color32::from_rgb(80, 210, 255));
-                for (a, b) in edges {
-                    painter.line_segment([pts[a], pts[b]], stroke);
+            if !segments.is_empty() {
+                let glow = Stroke::new(4.2, Color32::from_rgba_unmultiplied(40, 160, 230, 120));
+                for (a, b) in &segments {
+                    painter.line_segment([*a, *b], glow);
                 }
-                for p in &pts {
-                    painter.circle_filled(*p, 2.2, Color32::from_rgb(150, 235, 255));
+                let core = Stroke::new(1.8, Color32::from_rgb(125, 235, 255));
+                for (a, b) in &segments {
+                    painter.line_segment([*a, *b], core);
                 }
             }
         }
@@ -7988,6 +8098,88 @@ impl KoiRustsuApp {
                                 .size(10.5)
                                 .color(Color32::from_rgb(120, 220, 255)),
                         );
+                    }
+                    if let Some(PickLayer::Accessory(slot)) = self.selected_layer.clone() {
+                        let coord_idx = self.loaded_coord_idx;
+                        let active = self
+                            .card
+                            .coordinates
+                            .get(coord_idx)
+                            .and_then(|c| c.accessories.get(slot))
+                            .is_some();
+                        if active {
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.add(feather_icon(
+                                    egui::include_image!("../assets/icons/feather/sliders.svg"),
+                                    12.5,
+                                    Color32::from_rgb(255, 110, 170),
+                                ));
+                                ui.label(
+                                    RichText::new(format!("Transform — Accessory {:02}", slot + 1))
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(165, 175, 198)),
+                                );
+                            });
+                            let mut changed = false;
+                            {
+                                let ap = &mut self.card.coordinates[coord_idx].accessories[slot];
+                                ui.label(
+                                    RichText::new("Move 1 (Part 01)")
+                                        .size(10.5)
+                                        .color(Color32::from_rgb(150, 160, 185)),
+                                );
+                                changed |=
+                                    Self::draw_acc_transform_ui(ui, ("acc_tf1", slot), &mut ap.add_move);
+                                egui::CollapsingHeader::new(
+                                    RichText::new("Move 2 (Part 02)").size(10.5),
+                                )
+                                .id_salt(("acc_tf2_hdr", slot))
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    changed |= Self::draw_acc_transform_ui(
+                                        ui,
+                                        ("acc_tf2", slot),
+                                        &mut ap.add_move2,
+                                    );
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Reset Move 1").clicked() {
+                                    if let Some(ap) = self
+                                        .card
+                                        .coordinates
+                                        .get_mut(coord_idx)
+                                        .and_then(|c| c.accessories.get_mut(slot))
+                                    {
+                                        ap.add_move = [[0.0; 3], [0.0; 3], [1.0; 3]];
+                                    }
+                                    changed = true;
+                                }
+                                if ui.small_button("Reset Move 2").clicked() {
+                                    if let Some(ap) = self
+                                        .card
+                                        .coordinates
+                                        .get_mut(coord_idx)
+                                        .and_then(|c| c.accessories.get_mut(slot))
+                                    {
+                                        ap.add_move2 = [[0.0; 3], [0.0; 3], [1.0; 3]];
+                                    }
+                                    changed = true;
+                                }
+                            });
+                            if changed {
+                                self.loaded_card.coordinates = self.card.coordinates.clone();
+                                self.mesh_dirty = true;
+                            }
+                            ui.label(
+                                RichText::new(
+                                    "Pos in card units (×0.01 m), Rot degrees, Scale multiplier. Applies to the selected accessory.",
+                                )
+                                .size(9.5)
+                                .color(Color32::from_rgb(120, 130, 155)),
+                            );
+                        }
                     }
 
                     ui.separator();
