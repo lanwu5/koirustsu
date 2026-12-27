@@ -1431,6 +1431,8 @@ impl KoiRustsuApp {
 
         let mut style = (*ctx.style()).clone();
         style.visuals = egui::Visuals::dark();
+        // Reset to the unscaled default sizes first: this runs every frame and must not compound.
+        style.text_styles = egui::Style::default().text_styles;
         style.visuals.panel_fill = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 240);
         style.visuals.window_fill = Color32::from_rgb(
             bg.r().saturating_add(4),
@@ -2921,10 +2923,14 @@ impl KoiRustsuApp {
             let current_sub_snap = b.current_subpath.clone();
 
             egui::ScrollArea::vertical()
-                .id_salt(match kind {
-                    CatalogKind::Cards => "cards_grid_scroll",
-                    CatalogKind::Coordinates => "costumes_grid_scroll",
-                })
+                .id_salt((
+                    match kind {
+                        CatalogKind::Cards => "cards_grid_scroll",
+                        CatalogKind::Coordinates => "costumes_grid_scroll",
+                    },
+                    b.selected_folder,
+                    current_sub_snap.clone(),
+                ))
                 .auto_shrink([false, false])
                 .show_rows(ui, card_h, total_rows, |ui, row_range| {
                     // Batch-fetch & parallel-decode any missing visible thumbnails in one shot!
