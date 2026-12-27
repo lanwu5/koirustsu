@@ -673,25 +673,34 @@ impl KoiRustsuApp {
         );
         let renderer = SceneRenderer::new(render_state, &cache_dir);
         let mut card_folders = Vec::new();
-        let ws_dir = PathBuf::from(r"c:\HDD\code\gemini antigrav\koikatsu\koiRUSTsu");
+        let ws_dir = app_root.clone();
         if ws_dir.exists() {
             card_folders.push(("Workspace".to_string(), ws_dir.clone()));
         } else if let Ok(cwd) = std::env::current_dir() {
             card_folders.push(("Current".to_string(), cwd));
         }
-        let kk_female = PathBuf::from(r"E:\koikatsu\UserData\chara\female");
-        if kk_female.exists() {
-            card_folders.push(("Female".to_string(), kk_female));
-        }
-
+        let game_root = default_abdata.parent().map(Path::to_path_buf);
         let mut coord_folders = Vec::new();
-        let kk_coord = PathBuf::from(r"E:\koikatsu\UserData\coordinate");
-        if kk_coord.exists() {
-            coord_folders.push(("Coordinate".to_string(), kk_coord));
-        } else if let Some(parent) = default_abdata.parent() {
-            let candidate = parent.join("UserData").join("coordinate");
-            if candidate.exists() {
-                coord_folders.push(("Coordinate".to_string(), candidate));
+        if let Some(g) = &game_root {
+            let kk_female = g.join("UserData").join("chara").join("female");
+            if kk_female.exists() {
+                card_folders.push(("Female".to_string(), kk_female));
+            }
+            let kk_male = g.join("UserData").join("chara").join("male");
+            if kk_male.exists() {
+                card_folders.push(("Male".to_string(), kk_male));
+            }
+            let kk_coord = g.join("UserData").join("coordinate");
+            if kk_coord.exists() {
+                coord_folders.push(("Coordinate".to_string(), kk_coord));
+            }
+        }
+        if coord_folders.is_empty() {
+            if let Some(parent) = default_abdata.parent() {
+                let candidate = parent.join("UserData").join("coordinate");
+                if candidate.exists() {
+                    coord_folders.push(("Coordinate".to_string(), candidate));
+                }
             }
         }
 
@@ -1420,7 +1429,7 @@ impl KoiRustsuApp {
 
         std::thread::spawn(move || {
             if let Some(db) = db_opt {
-                if let Ok(entries) = db.sync_and_load_kind(kind, &dir, 5000) {
+                if let Ok(entries) = db.sync_and_load_kind(kind, &dir, 50_000) {
                     let tags = db.list_all_tags().unwrap_or_default();
                     let _ = tx.send((seq, entries, tags));
                     return;
@@ -1429,7 +1438,7 @@ impl KoiRustsuApp {
             let mut paths = Vec::new();
             Self::collect_pngs_recursive(&dir, &mut paths);
             let mut out = Vec::with_capacity(paths.len().min(3000));
-            for p in paths.into_iter().take(3000) {
+            for p in paths.into_iter().take(50_000) {
                 let meta = match kind {
                     CatalogKind::Cards => peek_card_meta(&p).map(|s| (s.name, s.nickname, s.traits, s.thumb_png)),
                     CatalogKind::Coordinates => {
@@ -2285,12 +2294,16 @@ impl KoiRustsuApp {
                         .clicked()
                     {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            let label = dir
-                                .file_name()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "Custom".into());
-                            b.folders.push((label, dir));
-                            b.selected_folder = b.folders.len() - 1;
+                            if let Some(idx) = b.folders.iter().position(|(_, p)| *p == dir) {
+                                b.selected_folder = idx;
+                            } else {
+                                let label = dir
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "Custom".into());
+                                b.folders.push((label, dir));
+                                b.selected_folder = b.folders.len() - 1;
+                            }
                             b.current_subpath.clear();
                             b.folder_filters.clear();
                             need_scan = true;
