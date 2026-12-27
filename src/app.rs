@@ -724,6 +724,7 @@ pub struct KoiRustsuApp {
     shoes_type: u8,       // 0=Indoors, 1=Outdoors
     show_acc_main: bool,
     show_acc_sub: bool,
+    acc_hidden: Vec<bool>, // per accessory slot: true = hidden
     eyebrow_ptn: i32,
     eyes_ptn: i32,
     eye_open: f32,
@@ -1106,6 +1107,7 @@ impl KoiRustsuApp {
             ui_zoom: cfg.ui_zoom.clamp(0.5, 2.5),
             show_acc_main: true,
             show_acc_sub: true,
+            acc_hidden: Vec::new(),
             gaze_mode: cfg.gaze_mode,
             head_dir_mode: cfg.head_dir_mode,
             pose_idx: cfg.pose_idx,
@@ -1791,6 +1793,21 @@ impl KoiRustsuApp {
         }
     }
 
+    fn toggle_fav_folder(&mut self, key: String) {
+        let is_fav = self.card_browser.fav_folders.iter().any(|x| x == &key)
+            || self.costume_browser.fav_folders.iter().any(|x| x == &key);
+        for favs in [
+            &mut self.card_browser.fav_folders,
+            &mut self.costume_browser.fav_folders,
+        ] {
+            if is_fav {
+                favs.retain(|x| x != &key);
+            } else if !favs.iter().any(|x| x == &key) {
+                favs.push(key.clone());
+            }
+        }
+    }
+
     fn set_card_alias(&mut self, card_path: &Path, alias: &str) {
         let trimmed = alias.trim().to_string();
         if let Some(db) = &self.card_db {
@@ -1894,6 +1911,7 @@ impl KoiRustsuApp {
                     && !c.pushup.bra.get(&self.coord_idx).map(|x| x.enabled).unwrap_or(false);
                 self.card = c;
                 self.active_costume_path = None;
+                self.acc_hidden.clear();
                 self.trigger_backend_extract();
             }
             Err(e) => {
@@ -2208,6 +2226,7 @@ impl KoiRustsuApp {
     ) {
         let cidx = self.coord_idx;
         self.card.apply_coordinate(cidx, coord, selection);
+        self.acc_hidden.clear();
         if let Some(sel) = selection {
             for (slot, &apply) in sel.apply_clothes.iter().enumerate() {
                 if apply {
@@ -2575,7 +2594,7 @@ impl KoiRustsuApp {
         self.last_frame_t = t;
         let pose = self.compute_pose_params(t);
         let mut submeshes = if let Some(rig) = &self.rig {
-            let sm = rig.build_render_meshes_with_solver(
+            let sm = rig.build_render_meshes_with_solver_masked(
                 &self.loaded_card,
                 self.loaded_coord_idx,
                 &self.clothes_state,
@@ -2583,6 +2602,7 @@ impl KoiRustsuApp {
                 self.shoes_type,
                 self.show_acc_main,
                 self.show_acc_sub,
+                &self.acc_hidden,
                 &pose,
                 &self.loaded_me_tex_paths,
                 dt,
@@ -2904,10 +2924,31 @@ impl KoiRustsuApp {
             // Root Folder chips
             ui.horizontal_wrapped(|ui| {
                 let mut switch_to = None;
-                for (idx, (label, _)) in b.folders.iter().enumerate() {
+                let mut chip_fav_toggle: Option<String> = None;
+                for (idx, (label, dir)) in b.folders.iter().enumerate() {
                     let sel = idx == b.selected_folder;
-                    if ui.selectable_label(sel, label).clicked() {
+                    let root_key = dir.to_string_lossy().into_owned();
+                    let is_fav = b.fav_folders.iter().any(|x| x == &root_key);
+                    let resp = ui
+                        .selectable_label(sel, label)
+                        .on_hover_text(format!("{root_key}\n右键收藏/取消收藏此根目录"));
+                    if resp.clicked() {
                         switch_to = Some(idx);
+                    }
+                    resp.context_menu(|ui| {
+                        let lbl = if is_fav { "★ Remove from Favorites" } else { "☆ Add to Favorites" };
+                        if ui.button(lbl).clicked() {
+                            chip_fav_toggle = Some(root_key.clone());
+                            ui.close_menu();
+                        }
+                    });
+                }
+                if let Some(k) = chip_fav_toggle {
+                    let is_fav = b.fav_folders.iter().any(|x| x == &k);
+                    if is_fav {
+                        b.fav_folders.retain(|x| x != &k);
+                    } else {
+                        b.fav_folders.push(k);
                     }
                 }
                 if let Some(idx) = switch_to {
@@ -2984,26 +3025,38 @@ impl KoiRustsuApp {
                     }
                     ui.separator();
                     let mut jump: Option<String> = None;
+                    let mut fav_toggle: Option<String> = None;
                     egui::ScrollArea::vertical()
                         .id_salt((tree_id, "scroll"))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            if ui
+                            let root_is_fav = b.fav_folders.iter().any(|x| x == &tree_root_salt);
+                            let root_resp = ui
                                 .selectable_label(
                                     b.current_subpath.is_empty(),
                                     RichText::new("(root)").size(11.5),
                                 )
-                                .clicked()
-                            {
+                                .on_hover_text(format!("{tree_root_salt}\n右键收藏/取消收藏"));
+                            if root_resp.clicked() {
                                 jump = Some(String::new());
                             }
+                            root_resp.context_menu(|ui| {
+                                let lbl = if root_is_fav { "★ Remove from Favorites" } else { "☆ Add to Favorites" };
+                                if ui.button(lbl).clicked() {
+                                    fav_toggle = Some(tree_root_salt.clone());
+                                    ui.close_menu();
+                                }
+                            });
                             let node_id_prefix = format!("{tree_id}:{tree_root_salt}");
                             show_folder_tree_nodes(
                                 ui,
                                 &tree_nodes,
                                 &b.current_subpath,
                                 &node_id_prefix,
+                                &tree_root_salt,
+                                &b.fav_folders,
                                 &mut jump,
+                                &mut fav_toggle,
                             );
                             if tree_nodes.is_empty() {
                                 ui.label(
@@ -3022,6 +3075,14 @@ impl KoiRustsuApp {
                         b.search.clear();
                         b.folder_filters.clear();
                         b.fav_tab = false;
+                    }
+                    if let Some(k) = fav_toggle {
+                        let is_fav = b.fav_folders.iter().any(|x| x == &k);
+                        if is_fav {
+                            b.fav_folders.retain(|x| x != &k);
+                        } else {
+                            b.fav_folders.push(k);
+                        }
                     }
                 });
         }
@@ -3060,6 +3121,7 @@ impl KoiRustsuApp {
             ApplyAdvancedCostume(PathBuf),
             ApplyCustomFromCard(PathBuf, CustomApplyPart),
             ToggleFavCard(PathBuf),
+            ToggleFavFolder(String),
             EnterFolder(String),
             FilterFolder(String, FilterState),
             OpenTagEditor(PathBuf, String, String, String),
@@ -3712,11 +3774,23 @@ impl KoiRustsuApp {
                                         let rel_clone = tile.rel_path.clone();
                                         let fname_clone = tile.name.clone();
                                         let cnt_txt = tile.card_count;
+                                        let root_dir_for_fav = b
+                                            .folders
+                                            .get(b.selected_folder)
+                                            .map(|(_, d)| d.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        let fav_key = folder_fav_key(&root_dir_for_fav, &rel_clone);
+                                        let folder_is_fav = b.fav_folders.iter().any(|x| x == &fav_key);
+                                        let fav_lbl = if folder_is_fav { "★ Remove from Favorites" } else { "☆ Add to Favorites" };
                                         let tip = format!("Folder: {}\n{} {noun} inside", tile.rel_path, cnt_txt);
                                         let resp = resp.on_hover_text(tip);
                                         resp.context_menu(|ui| {
                                             ui.label(RichText::new(format!("Folder: {fname_clone}")).strong());
                                             ui.separator();
+                                            if ui.button(fav_lbl).clicked() {
+                                                action = Some(PendingAction::ToggleFavFolder(fav_key.clone()));
+                                                ui.close_menu();
+                                            }
                                             if ui.button("Open Folder").clicked() {
                                                 action = Some(PendingAction::EnterFolder(rel_clone.clone()));
                                                 ui.close_menu();
@@ -4181,6 +4255,7 @@ impl KoiRustsuApp {
                 PendingAction::ApplyAdvancedCostume(p) => self.open_advanced_costume_modal(&p),
                 PendingAction::ApplyCustomFromCard(p, mask) => self.apply_custom_from_card(&p, mask),
                 PendingAction::ToggleFavCard(p) => self.toggle_fav_card(p),
+                PendingAction::ToggleFavFolder(k) => self.toggle_fav_folder(k),
                 PendingAction::EnterFolder(rel) => {
                     let b = self.browser_mut(kind);
                     b.current_subpath = rel;
@@ -4250,13 +4325,22 @@ impl KoiRustsuApp {
                         for key in b.fav_folders.clone() {
                             ui.horizontal(|ui| {
                                 let short = favorite_folder_label(&key);
-                                if ui
+                                let resp = ui
                                     .selectable_label(false, RichText::new(short).size(11.5))
-                                    .on_hover_text(&key)
-                                    .clicked()
-                                {
+                                    .on_hover_text(&key);
+                                if resp.clicked() {
                                     act = Some(FavAction::OpenFolder(key.clone()));
                                 }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Open Folder").clicked() {
+                                        act = Some(FavAction::OpenFolder(key.clone()));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Remove from Favorites").clicked() {
+                                        act = Some(FavAction::RemoveFolder(key.clone()));
+                                        ui.close_menu();
+                                    }
+                                });
                                 if ui
                                     .small_button("✖")
                                     .on_hover_text("Remove favorite folder")
@@ -4309,13 +4393,22 @@ impl KoiRustsuApp {
                                     format!("{name}  [{folder}]")
                                 };
                                 let label = if exists { label } else { format!("(missing) {label}") };
-                                if ui
+                                let resp = ui
                                     .selectable_label(false, RichText::new(label).size(11.5))
-                                    .on_hover_text(&key)
-                                    .clicked()
-                                {
+                                    .on_hover_text(&key);
+                                if resp.clicked() {
                                     act = Some(FavAction::OpenCard(p.clone()));
                                 }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Open").clicked() {
+                                        act = Some(FavAction::OpenCard(p.clone()));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Remove from Favorites").clicked() {
+                                        act = Some(FavAction::RemoveCard(key.clone()));
+                                        ui.close_menu();
+                                    }
+                                });
                                 if ui
                                     .small_button("✖")
                                     .on_hover_text("Remove from favorites")
@@ -7493,6 +7586,116 @@ impl KoiRustsuApp {
                         }
                     });
 
+                    // Layers: per-accessory slot visibility (editor-like hierarchy list)
+                    let layer_coord_idx = self.loaded_coord_idx;
+                    self.ensure_item_catalog();
+                    let mut layer_rows: Vec<(usize, String, String)> = Vec::new();
+                    if let Some(c) = self
+                        .card
+                        .coordinates
+                        .get(layer_coord_idx)
+                        .or_else(|| self.card.coordinates.first())
+                    {
+                        for (slot, ap) in c.accessories.iter().enumerate() {
+                            if ap.acc_type <= 120 || ap.id < 0 {
+                                continue;
+                            }
+                            let nm = self
+                                .item_catalog
+                                .as_ref()
+                                .map(|cat| cat.acc_name(&self.card, layer_coord_idx, slot))
+                                .unwrap_or_else(|| "None".to_string());
+                            let name = if !nm.is_empty() && nm != "None" {
+                                nm
+                            } else {
+                                format!(
+                                    "[{}] ID {}",
+                                    crate::card::accessory_type_name(ap.acc_type),
+                                    ap.id
+                                )
+                            };
+                            layer_rows.push((slot, name, ap.parent_key.clone()));
+                        }
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.add(feather_icon(
+                            egui::include_image!("../assets/icons/feather/layers.svg"),
+                            12.5,
+                            Color32::from_rgb(165, 175, 198),
+                        ));
+                        ui.label(RichText::new("Layers (Accessories)").size(12.0).color(Color32::from_rgb(165, 175, 198)));
+                        if self.acc_hidden.iter().any(|&h| h) {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("Show All").clicked() {
+                                    self.acc_hidden.clear();
+                                    self.mesh_dirty = true;
+                                }
+                            });
+                        }
+                    });
+                    if layer_rows.is_empty() {
+                        ui.label(
+                            RichText::new("No accessories on this costume")
+                                .size(10.5)
+                                .color(Color32::from_rgb(140, 150, 175)),
+                        );
+                    } else {
+                        let row_count = layer_rows.len();
+                        egui::ScrollArea::vertical()
+                            .id_salt("acc_layers_scroll")
+                            .max_height(150.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (slot, name, parent_key) in &layer_rows {
+                                    let slot = *slot;
+                                    let mut vis = !self.acc_hidden.get(slot).copied().unwrap_or(false);
+                                    let resp = ui
+                                        .checkbox(
+                                            &mut vis,
+                                            RichText::new(format!("{:02}  {}", slot + 1, name)).size(11.5),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Slot {}\nParent: {}\n右键 Solo / 显示全部",
+                                            slot + 1,
+                                            parent_key
+                                        ));
+                                    if resp.changed() {
+                                        if slot >= self.acc_hidden.len() {
+                                            self.acc_hidden.resize(slot + 1, false);
+                                        }
+                                        self.acc_hidden[slot] = !vis;
+                                        self.mesh_dirty = true;
+                                    }
+                                    resp.context_menu(|ui| {
+                                        if ui.button("仅显示此层 (Solo)").clicked() {
+                                            let max_slot = layer_rows.iter().map(|(s2, _, _)| *s2).max().unwrap_or(0);
+                                            self.acc_hidden = vec![false; max_slot + 1];
+                                            for (s2, _, _) in &layer_rows {
+                                                if *s2 != slot {
+                                                    self.acc_hidden[*s2] = true;
+                                                }
+                                            }
+                                            self.mesh_dirty = true;
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("显示全部层 (Show All)").clicked() {
+                                            self.acc_hidden.clear();
+                                            self.mesh_dirty = true;
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
+                            });
+                        if row_count > 4 {
+                            ui.label(
+                                RichText::new(format!("{row_count} layers · click checkbox to show/hide"))
+                                    .size(9.5)
+                                    .color(Color32::from_rgb(120, 130, 155)),
+                            );
+                        }
+                    }
+
                     ui.separator();
 
                     // Expression
@@ -9280,23 +9483,45 @@ fn count_folder_nodes(nodes: &[FolderNode]) -> usize {
     nodes.iter().map(|n| 1 + count_folder_nodes(&n.children)).sum()
 }
 
+fn folder_fav_key(root_dir: &str, rel: &str) -> String {
+    if rel.is_empty() {
+        root_dir.to_string()
+    } else {
+        Path::new(root_dir)
+            .join(rel.replace('/', "\\"))
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
 fn show_folder_tree_nodes(
     ui: &mut egui::Ui,
     nodes: &[FolderNode],
     current_subpath: &str,
     id_prefix: &str,
+    root_dir: &str,
+    fav_folders: &[String],
     jump: &mut Option<String>,
+    fav_toggle: &mut Option<String>,
 ) {
     for node in nodes {
         let sel = !current_subpath.is_empty() && current_subpath == node.path;
+        let fav_key = folder_fav_key(root_dir, &node.path);
+        let is_fav = fav_folders.iter().any(|x| x == &fav_key);
         if node.children.is_empty() {
-            if ui
+            let resp = ui
                 .selectable_label(sel, RichText::new(&node.name).size(11.5))
-                .on_hover_text(node.path.as_str())
-                .clicked()
-            {
+                .on_hover_text(format!("{}\n右键收藏/取消收藏", node.path));
+            if resp.clicked() {
                 *jump = Some(node.path.clone());
             }
+            resp.context_menu(|ui| {
+                let lbl = if is_fav { "★ Remove from Favorites" } else { "☆ Add to Favorites" };
+                if ui.button(lbl).clicked() {
+                    *fav_toggle = Some(fav_key.clone());
+                    ui.close_menu();
+                }
+            });
             continue;
         }
         let is_ancestor_of_sel = !current_subpath.is_empty()
@@ -9310,16 +9535,31 @@ fn show_folder_tree_nodes(
         );
         state
             .show_header(ui, |ui| {
-                if ui
+                let resp = ui
                     .selectable_label(sel, RichText::new(&node.name).size(11.5))
-                    .on_hover_text(node.path.as_str())
-                    .clicked()
-                {
+                    .on_hover_text(format!("{}\n右键收藏/取消收藏", node.path));
+                if resp.clicked() {
                     *jump = Some(node.path.clone());
                 }
+                resp.context_menu(|ui| {
+                    let lbl = if is_fav { "★ Remove from Favorites" } else { "☆ Add to Favorites" };
+                    if ui.button(lbl).clicked() {
+                        *fav_toggle = Some(fav_key.clone());
+                        ui.close_menu();
+                    }
+                });
             })
             .body(|ui| {
-                show_folder_tree_nodes(ui, &node.children, current_subpath, id_prefix, jump);
+                show_folder_tree_nodes(
+                    ui,
+                    &node.children,
+                    current_subpath,
+                    id_prefix,
+                    root_dir,
+                    fav_folders,
+                    jump,
+                    fav_toggle,
+                );
             });
     }
 }

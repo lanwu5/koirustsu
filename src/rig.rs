@@ -3917,6 +3917,39 @@ impl RigAssets {
         dt: f32,
         db_solver: &mut DynamicBoneSolver,
     ) -> Vec<RenderSubmesh> {
+        self.build_render_meshes_with_solver_masked(
+            card,
+            coord_idx,
+            clothes_state,
+            body_visible,
+            shoes_type,
+            show_acc_main,
+            show_acc_sub,
+            &[],
+            pose,
+            me_tex_paths,
+            dt,
+            db_solver,
+        )
+    }
+
+    /// Like build_render_meshes_with_solver, with a per-slot accessory hide mask
+    /// (bit N set = accessory slot N hidden).
+    pub fn build_render_meshes_with_solver_masked(
+        &self,
+        card: &KoikatsuCard,
+        coord_idx: usize,
+        clothes_state: &[u8; 9], // per-slot: 0=On, 1=Shift, 2=Hang, 3=Off
+        body_visible: bool,
+        shoes_type: u8,       // 0=Indoors, 1=Outdoors
+        show_acc_main: bool,
+        show_acc_sub: bool,
+        acc_hidden: &[bool],
+        pose: &PoseParams,
+        me_tex_paths: &HashMap<i32, String>,
+        dt: f32,
+        db_solver: &mut DynamicBoneSolver,
+    ) -> Vec<RenderSubmesh> {
         let top_hides_bot = self.is_top_hiding_bot(clothes_state);
         let top_hides_bra = self.is_top_hiding_bra(clothes_state);
         let hide_shorts = self.is_shorts_hidden(clothes_state, shoes_type, top_hides_bot, top_hides_bra);
@@ -4629,6 +4662,9 @@ impl RigAssets {
             .map(|c| {
                 c.accessories.iter().enumerate().any(|(slot, ap)| {
                     if ap.acc_type <= 120 {
+                        return false;
+                    }
+                    if acc_hidden.get(slot).copied().unwrap_or(false) {
                         return false;
                     }
                     let is_sub = ap.hide_category != 0;
@@ -5473,6 +5509,9 @@ impl RigAssets {
 
             for (slot, ap) in c.accessories.iter().enumerate() {
                 if ap.acc_type <= 120 {
+                    continue;
+                }
+                if acc_hidden.get(slot).copied().unwrap_or(false) {
                     continue;
                 }
                 let is_sub = ap.hide_category != 0;
