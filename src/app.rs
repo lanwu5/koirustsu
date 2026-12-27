@@ -5936,7 +5936,11 @@ impl KoiRustsuApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.mod_dl_rx = Some(rx);
         self.mod_dl_msg = Some((format!("Downloading {guid} ... (first run crawls the public index, may take a few minutes)"), false));
+        let script_dir = script.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         std::thread::spawn(move || {
+            let mut ok = false;
+            let mut msg = String::new();
+            let mut fb = String::new();
             let out = std::process::Command::new(&py)
                 .arg(&script)
                 .arg("--mods-dir")
@@ -5946,7 +5950,7 @@ impl KoiRustsuApp {
                 .arg("--guid")
                 .arg(&guid)
                 .output();
-            let (ok, msg, fb) = match out {
+            match out {
                 Ok(o) => {
                     let s = String::from_utf8_lossy(&o.stdout).into_owned();
                     let line = s
@@ -5956,18 +5960,58 @@ impl KoiRustsuApp {
                         .unwrap_or("")
                         .trim()
                         .to_string();
-                    let ok = line.contains("\"ok\": true") || line.contains("\"ok\":true");
+                    ok = line.contains("\"ok\": true") || line.contains("\"ok\":true");
                     let val: Option<serde_json::Value> = serde_json::from_str(&line).ok();
-                    let fb = val
+                    let fb_tg = val
+                        .as_ref()
+                        .and_then(|v| v.get("fallback_tg").and_then(|x| x.as_str()))
+                        .unwrap_or("")
+                        .to_string();
+                    fb = val
                         .as_ref()
                         .and_then(|v| v.get("fallback_tg").and_then(|x| x.as_str()))
                         .or_else(|| val.as_ref().and_then(|v| v.get("fallback_page").and_then(|x| x.as_str())))
                         .unwrap_or("")
                         .to_string();
-                    (ok, line.chars().take(240).collect::<String>(), fb)
+                    msg = line.chars().take(240).collect::<String>();
+                    if !ok && !fb_tg.is_empty() {
+                        let tg_script = script_dir.join("kk_tg_fetch.py");
+                        if tg_script.exists() {
+                            let term = guid.split('.').nth(1).unwrap_or(guid.as_str()).to_string();
+                            if let Ok(o2) = std::process::Command::new(&py)
+                                .arg(&tg_script)
+                                .arg("--url")
+                                .arg(&fb_tg)
+                                .arg("--term")
+                                .arg(&term)
+                                .arg("--mods-dir")
+                                .arg(&mods_dir)
+                                .output()
+                            {
+                                let s2 = String::from_utf8_lossy(&o2.stdout).into_owned();
+                                let l2 = s2
+                                    .lines()
+                                    .rev()
+                                    .find(|l| l.trim_start().starts_with('{'))
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                let ok2 = l2.contains("\"ok\": true") || l2.contains("\"ok\":true");
+                                if ok2 {
+                                    ok = true;
+                                    msg = l2.chars().take(240).collect::<String>();
+                                    fb.clear();
+                                } else {
+                                    msg = format!("{} | telegram: {}", msg, l2.chars().take(160).collect::<String>());
+                                }
+                            }
+                        }
+                    }
                 }
-                Err(e) => (false, format!("spawn failed: {e}"), String::new()),
-            };
+                Err(e) => {
+                    msg = format!("spawn failed: {e}");
+                }
+            }
             let _ = tx.send((guid, ok, msg, fb));
         });
     }
