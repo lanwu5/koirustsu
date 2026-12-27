@@ -5876,6 +5876,7 @@ impl KoiRustsuApp {
         let busy = self.mod_dl_rx.is_some();
         let status = self.mod_dl_msg.clone();
         let mut clicked: Option<String> = None;
+        let mut web_click: Option<String> = None;
         egui::Area::new(egui::Id::new("missing_mods_banner"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 54.0))
             .order(egui::Order::Foreground)
@@ -5897,6 +5898,13 @@ impl KoiRustsuApp {
                                 if ui.add_enabled(!busy, egui::Button::new("Download")).clicked() {
                                     clicked = Some(guid.clone());
                                 }
+                                if ui
+                                    .button("Find")
+                                    .on_hover_text("Open KK Archive (koikatsucards.com) search for this GUID")
+                                    .clicked()
+                                {
+                                    web_click = Some(guid.clone());
+                                }
                             }
                         });
                         if let Some((msg, is_err)) = &status {
@@ -5910,6 +5918,11 @@ impl KoiRustsuApp {
             });
         if let Some(g) = clicked {
             self.start_mod_download(g);
+        }
+        if let Some(g) = web_click {
+            let url = format!("https://koikatsucards.com/mod_library?q={}", url_encode_component(&g));
+            crate::logger::info("mod-dl", format!("open {url}"));
+            let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
         }
     }
 
@@ -8315,6 +8328,18 @@ fn linear_to_srgb_f32(c: f32) -> f32 {
 /// Edit a Koikatsu sRGB `[f32; 4]` (0..1) color in egui without double-gamma shift.
 /// NEVER call `ui.color_edit_button_rgba_unmultiplied` directly on card sRGB colors because
 /// egui interprets `[f32; 4]` as LINEAR RGB while `renderer.rs` applies `srgb_to_linear` again!
+fn url_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn edit_srgb_rgba(ui: &mut egui::Ui, srgb: &mut [f32; 4]) -> bool {
     let mut lin = [
         srgb_to_linear_f32(srgb[0]),
