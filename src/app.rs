@@ -470,6 +470,34 @@ pub enum CustomApplyPart {
     HairExt,
     HairColor,
     HairStyleOnly,
+    ShapeOutline,
+    ShapeJaw,
+    ShapeCheek,
+    ShapeEyebrow,
+    ShapeEye,
+    ShapeNose,
+    ShapeMouth,
+    ShapeEar,
+    FaceHeadType,
+    FaceSkinType,
+    FaceSkinDetail,
+    CheekGloss,
+    BodySkinColor,
+    BodySkinDetail,
+    BodySkinGloss,
+    Sunburn,
+    BodyShapeHeadNeck,
+    BodyShapeBust,
+    BodyShapeTorso,
+    BodyShapeWaistHip,
+    BodyShapeButt,
+    BodyShapeLegs,
+    BodyShapeArms,
+    MatEditorAll,
+    AbmAll,
+    PushupAll,
+    OverlaysAll,
+    RenderAll,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1789,6 +1817,15 @@ impl KoiRustsuApp {
     fn apply_custom_from_card(&mut self, path: &Path, part: CustomApplyPart) {
         match crate::card::load_card(path) {
             Ok(src) => {
+                let copy_range = |dst: &mut Vec<f32>, srcv: &[f32], r: std::ops::Range<usize>| {
+                    for i in r {
+                        if let Some(v) = srcv.get(i) {
+                            if let Some(d) = dst.get_mut(i) {
+                                *d = *v;
+                            }
+                        }
+                    }
+                };
                 match part {
                     CustomApplyPart::FaceBodyHair => {
                         self.card.custom.face = src.custom.face.clone();
@@ -1920,6 +1957,84 @@ impl KoiRustsuApp {
                         d.underhair_id = s.underhair_id;
                         d.underhair_color = s.underhair_color;
                         d.nail_color = s.nail_color;
+                    }
+                    CustomApplyPart::ShapeOutline => copy_range(&mut self.card.custom.face.shape_value_face, &src.custom.face.shape_value_face, 0..6),
+                    CustomApplyPart::ShapeJaw => copy_range(&mut self.card.custom.face.shape_value_face, &src.custom.face.shape_value_face, 6..14),
+                    CustomApplyPart::ShapeCheek => copy_range(&mut self.card.custom.face.shape_value_face, &src.custom.face.shape_value_face, 14..19),
+                    CustomApplyPart::ShapeEyebrow => copy_range(&mut self.card.custom.face.shape_value_face, &src.custom.face.shape_value_face, 19..24),
+                    CustomApplyPart::ShapeEye => copy_range(&mut self.card.custom.face.shape_value_face, &src.custom.face.shape_value_face, 24..38),
+                    CustomApplyPart::ShapeNose => copy_range(&mut self.card.custom.face.shape_value_face, &src.custom.face.shape_value_face, 38..41),
+                    CustomApplyPart::ShapeMouth => copy_range(&mut self.card.custom.face.shape_value_face, &src.custom.face.shape_value_face, 41..47),
+                    CustomApplyPart::ShapeEar => copy_range(&mut self.card.custom.face.shape_value_face, &src.custom.face.shape_value_face, 47..52),
+                    CustomApplyPart::FaceHeadType => self.card.custom.face.head_id = src.custom.face.head_id,
+                    CustomApplyPart::FaceSkinType => {
+                        self.card.custom.face.skin_id = src.custom.face.skin_id;
+                        self.card.custom.face.detail_id = src.custom.face.detail_id;
+                        self.card.custom.face.detail_power = src.custom.face.detail_power;
+                    }
+                    CustomApplyPart::FaceSkinDetail => {
+                        self.card.custom.face.detail_id = src.custom.face.detail_id;
+                        self.card.custom.face.detail_power = src.custom.face.detail_power;
+                    }
+                    CustomApplyPart::CheekGloss => self.card.custom.face.cheek_gloss_power = src.custom.face.cheek_gloss_power,
+                    CustomApplyPart::BodySkinColor => {
+                        let s = &src.custom.body;
+                        let d = &mut self.card.custom.body;
+                        d.skin_main_color = s.skin_main_color;
+                        d.skin_sub_color = s.skin_sub_color;
+                    }
+                    CustomApplyPart::BodySkinDetail => {
+                        let s = &src.custom.body;
+                        let d = &mut self.card.custom.body;
+                        d.skin_id = s.skin_id;
+                        d.detail_id = s.detail_id;
+                        d.detail_power = s.detail_power;
+                    }
+                    CustomApplyPart::BodySkinGloss => self.card.custom.body.skin_gloss_power = src.custom.body.skin_gloss_power,
+                    CustomApplyPart::Sunburn => {
+                        self.card.custom.body.sunburn_id = src.custom.body.sunburn_id;
+                        self.card.custom.body.sunburn_color = src.custom.body.sunburn_color;
+                    }
+                    CustomApplyPart::BodyShapeHeadNeck => copy_range(&mut self.card.custom.body.shape_value_body, &src.custom.body.shape_value_body, 0..4),
+                    CustomApplyPart::BodyShapeBust => copy_range(&mut self.card.custom.body.shape_value_body, &src.custom.body.shape_value_body, 4..14),
+                    CustomApplyPart::BodyShapeTorso => copy_range(&mut self.card.custom.body.shape_value_body, &src.custom.body.shape_value_body, 14..20),
+                    CustomApplyPart::BodyShapeWaistHip => copy_range(&mut self.card.custom.body.shape_value_body, &src.custom.body.shape_value_body, 20..25),
+                    CustomApplyPart::BodyShapeButt => copy_range(&mut self.card.custom.body.shape_value_body, &src.custom.body.shape_value_body, 25..27),
+                    CustomApplyPart::BodyShapeLegs => copy_range(&mut self.card.custom.body.shape_value_body, &src.custom.body.shape_value_body, 27..36),
+                    CustomApplyPart::BodyShapeArms => copy_range(&mut self.card.custom.body.shape_value_body, &src.custom.body.shape_value_body, 36..44),
+                    CustomApplyPart::MatEditorAll => {
+                        self.card.me_textures = src.me_textures.clone();
+                        self.card.me_tex_props = src.me_tex_props.clone();
+                        self.card.me_float_props = src.me_float_props.clone();
+                        self.card.me_color_props = src.me_color_props.clone();
+                        self.card.me_renderer_props = src.me_renderer_props.clone();
+                        self.card.me_shader_props = src.me_shader_props.clone();
+                    }
+                    CustomApplyPart::AbmAll => self.card.abm_bone_data = src.abm_bone_data.clone(),
+                    CustomApplyPart::PushupAll => self.card.pushup = src.pushup.clone(),
+                    CustomApplyPart::OverlaysAll => {
+                        self.card.kcox_overlays = src.kcox_overlays.clone();
+                        self.card.ksox_overlays = src.ksox_overlays.clone();
+                        self.card.ksox_coord_overlays = src.ksox_coord_overlays.clone();
+                        self.card.kcox_cached_paths = src.kcox_cached_paths.clone();
+                        self.card.ksox_cached_paths = src.ksox_cached_paths.clone();
+                        self.card.ksox_coord_cached_paths = src.ksox_coord_cached_paths.clone();
+                    }
+                    CustomApplyPart::RenderAll => {
+                        self.card.me_textures = src.me_textures.clone();
+                        self.card.me_tex_props = src.me_tex_props.clone();
+                        self.card.me_float_props = src.me_float_props.clone();
+                        self.card.me_color_props = src.me_color_props.clone();
+                        self.card.me_renderer_props = src.me_renderer_props.clone();
+                        self.card.me_shader_props = src.me_shader_props.clone();
+                        self.card.abm_bone_data = src.abm_bone_data.clone();
+                        self.card.pushup = src.pushup.clone();
+                        self.card.kcox_overlays = src.kcox_overlays.clone();
+                        self.card.ksox_overlays = src.ksox_overlays.clone();
+                        self.card.ksox_coord_overlays = src.ksox_coord_overlays.clone();
+                        self.card.kcox_cached_paths = src.kcox_cached_paths.clone();
+                        self.card.ksox_cached_paths = src.ksox_cached_paths.clone();
+                        self.card.ksox_coord_cached_paths = src.ksox_coord_cached_paths.clone();
                     }
                     CustomApplyPart::HairAll => self.card.custom.hair = src.custom.hair.clone(),
                     CustomApplyPart::HairFront
@@ -3619,8 +3734,22 @@ impl KoiRustsuApp {
                                                             let mut h: Option<CustomApplyPart> = None;
                                                             if ui.button("Face: All").clicked() { h = Some(CustomApplyPart::FaceAll); }
                                                             ui.separator();
-                                                            if ui.button("Shape (脸型轮廓)").clicked() { h = Some(CustomApplyPart::FaceShape); }
-                                                            if ui.button("Head & Skin (头型/肤质)").clicked() { h = Some(CustomApplyPart::FaceHeadSkin); }
+                                                            if ui.button("Shape: All 脸/五官滑块").clicked() { h = Some(CustomApplyPart::FaceShape); }
+                                                            ui.menu_button("Shape parts (分部位)", |ui| {
+                                                                if ui.button("Face Outline 脸型轮廓 (0-5)").clicked() { h = Some(CustomApplyPart::ShapeOutline); ui.close_menu(); }
+                                                                if ui.button("Jaw / Chin 下颌下巴 (6-13)").clicked() { h = Some(CustomApplyPart::ShapeJaw); ui.close_menu(); }
+                                                                if ui.button("Cheek 脸颊 (14-18)").clicked() { h = Some(CustomApplyPart::ShapeCheek); ui.close_menu(); }
+                                                                if ui.button("Eyebrow Shape 眉形 (19-23)").clicked() { h = Some(CustomApplyPart::ShapeEyebrow); ui.close_menu(); }
+                                                                if ui.button("Eye Shape 眼型 (24-37)").clicked() { h = Some(CustomApplyPart::ShapeEye); ui.close_menu(); }
+                                                                if ui.button("Nose Shape 鼻型 (38-40)").clicked() { h = Some(CustomApplyPart::ShapeNose); ui.close_menu(); }
+                                                                if ui.button("Mouth Shape 嘴型 (41-46)").clicked() { h = Some(CustomApplyPart::ShapeMouth); ui.close_menu(); }
+                                                                if ui.button("Ear Shape 耳型 (47-51)").clicked() { h = Some(CustomApplyPart::ShapeEar); ui.close_menu(); }
+                                                            });
+                                                            if ui.button("Head Type 头型").clicked() { h = Some(CustomApplyPart::FaceHeadType); }
+                                                            if ui.button("Face Skin Type 脸部皮肤类型").clicked() { h = Some(CustomApplyPart::FaceSkinType); }
+                                                            if ui.button("Face Skin Detail 脸部肤质").clicked() { h = Some(CustomApplyPart::FaceSkinDetail); }
+                                                            if ui.button("Cheek Gloss 脸颊光泽").clicked() { h = Some(CustomApplyPart::CheekGloss); }
+                                                            if ui.button("Head & Skin (All)").clicked() { h = Some(CustomApplyPart::FaceHeadSkin); }
                                                             if ui.button("Eyebrows (眉毛)").clicked() { h = Some(CustomApplyPart::FaceEyebrow); }
                                                             if ui.button("Eyes (眼睛)").clicked() { h = Some(CustomApplyPart::FaceEyes); }
                                                             if ui.button("Nose (鼻子)").clicked() { h = Some(CustomApplyPart::FaceNose); }
@@ -3632,9 +3761,22 @@ impl KoiRustsuApp {
                                                             let mut h: Option<CustomApplyPart> = None;
                                                             if ui.button("Body: All").clicked() { h = Some(CustomApplyPart::BodyAll); }
                                                             ui.separator();
-                                                            if ui.button("Shape (体型滑块)").clicked() { h = Some(CustomApplyPart::BodyShape); }
+                                                            if ui.button("Shape: All 体型滑块").clicked() { h = Some(CustomApplyPart::BodyShape); }
+                                                            ui.menu_button("Shape parts (分部位)", |ui| {
+                                                                if ui.button("Height/Head/Neck 身高头颈 (0-3)").clicked() { h = Some(CustomApplyPart::BodyShapeHeadNeck); ui.close_menu(); }
+                                                                if ui.button("Bust 胸部 (4-13)").clicked() { h = Some(CustomApplyPart::BodyShapeBust); ui.close_menu(); }
+                                                                if ui.button("Torso 躯干 (14-19)").clicked() { h = Some(CustomApplyPart::BodyShapeTorso); ui.close_menu(); }
+                                                                if ui.button("Waist/Hip 腰臀 (20-24)").clicked() { h = Some(CustomApplyPart::BodyShapeWaistHip); ui.close_menu(); }
+                                                                if ui.button("Butt 臀部 (25-26)").clicked() { h = Some(CustomApplyPart::BodyShapeButt); ui.close_menu(); }
+                                                                if ui.button("Legs 腿 (27-35)").clicked() { h = Some(CustomApplyPart::BodyShapeLegs); ui.close_menu(); }
+                                                                if ui.button("Arms 手臂 (36-43)").clicked() { h = Some(CustomApplyPart::BodyShapeArms); ui.close_menu(); }
+                                                            });
                                                             if ui.button("Bust (胸部)").clicked() { h = Some(CustomApplyPart::BodyBust); }
-                                                            if ui.button("Skin (皮肤/晒痕)").clicked() { h = Some(CustomApplyPart::BodySkin); }
+                                                            if ui.button("Skin Color 肤色").clicked() { h = Some(CustomApplyPart::BodySkinColor); }
+                                                            if ui.button("Skin Detail 肤质/皮肤类型").clicked() { h = Some(CustomApplyPart::BodySkinDetail); }
+                                                            if ui.button("Skin Gloss 身体光泽").clicked() { h = Some(CustomApplyPart::BodySkinGloss); }
+                                                            if ui.button("Sunburn 晒痕").clicked() { h = Some(CustomApplyPart::Sunburn); }
+                                                            if ui.button("Skin (All 以上四项)").clicked() { h = Some(CustomApplyPart::BodySkin); }
                                                             if ui.button("Paint (涂装)").clicked() { h = Some(CustomApplyPart::BodyPaint); }
                                                             if ui.button("Nipples (乳头)").clicked() { h = Some(CustomApplyPart::BodyNipples); }
                                                             if ui.button("Underhair & Nails (下毛/指甲)").clicked() { h = Some(CustomApplyPart::BodyHairLow); }
@@ -3651,6 +3793,16 @@ impl KoiRustsuApp {
                                                             ui.separator();
                                                             if ui.button("Color only (只换发色)").clicked() { h = Some(CustomApplyPart::HairColor); }
                                                             if ui.button("Style only (只换发型)").clicked() { h = Some(CustomApplyPart::HairStyleOnly); }
+                                                            if let Some(p) = h { hit = Some(p); ui.close_menu(); }
+                                                        });
+                                                        ui.menu_button("Render / Material", |ui| {
+                                                            let mut h: Option<CustomApplyPart> = None;
+                                                            if ui.button("Material Editor (材质/着色/贴图)").clicked() { h = Some(CustomApplyPart::MatEditorAll); }
+                                                            if ui.button("ABMX Bone Modifiers (骨骼变形)").clicked() { h = Some(CustomApplyPart::AbmAll); }
+                                                            if ui.button("Pushup (胸型参数)").clicked() { h = Some(CustomApplyPart::PushupAll); }
+                                                            if ui.button("Overlays (KCOX/KSOX 贴图)").clicked() { h = Some(CustomApplyPart::OverlaysAll); }
+                                                            ui.separator();
+                                                            if ui.button("All Render/Material").clicked() { h = Some(CustomApplyPart::RenderAll); }
                                                             if let Some(p) = h { hit = Some(p); ui.close_menu(); }
                                                         });
                                                         if let Some(p) = hit {
