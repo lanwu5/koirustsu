@@ -448,6 +448,46 @@ fn decompose_trs_safe(m: Mat4) -> (Vec3, Quat, Vec3) {
     (Vec3::new(sx_abs, sy, sz), q, p)
 }
 
+/// Resolve a sensible world matrix for mesh bones that are not present in the character skeleton
+/// (e.g. UncensorSelector body bones such as cf_J_Vagina_* or toe helper bones). Without this the
+/// vertices stay at the bind-pose origin and stretch into long triangles.
+fn fallback_world_for_missing_bone(bname: &str, world_map: &HashMap<String, Mat4>) -> Option<Mat4> {
+    let low = bname.to_ascii_lowercase();
+    if low.contains("vagina") || low.contains("anal") {
+        for c in ["cf_j_hips", "cf_j_waist01", "cf_j_waist02"] {
+            if let Some(m) = world_map.get(c) {
+                return Some(*m);
+            }
+        }
+    }
+    if low.starts_with("cf_j_toes") || low.starts_with("cf_j_toe") {
+        let key = if low.ends_with("_l") {
+            "cf_j_foot_L"
+        } else if low.ends_with("_r") {
+            "cf_j_foot_R"
+        } else {
+            ""
+        };
+        if !key.is_empty() {
+            if let Some(m) = world_map.get(key) {
+                return Some(*m);
+            }
+        }
+    }
+    let mut cur = bname.to_string();
+    loop {
+        let trimmed = cur.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_' || c == '.');
+        if trimmed.len() == cur.len() {
+            break;
+        }
+        cur = trimmed.to_string();
+        if let Some(m) = world_map.get(&cur) {
+            return Some(*m);
+        }
+    }
+    None
+}
+
 #[derive(Default)]
 pub struct DynamicBoneSolver {
     chains: HashMap<(String, String), SimChain>,
@@ -3067,6 +3107,7 @@ impl RigAssets {
                                 .and_then(|bi| wv.get(bi as usize).copied())
                         })
                         .or_else(|| world_map.get(bname).copied())
+                        .or_else(|| fallback_world_for_missing_bone(bname, world_map))
                         .unwrap_or(fallback_parent);
                     let bp = mesh.bindposes.get(i).copied().unwrap_or(Mat4::IDENTITY);
                     let m = wm * bp;
@@ -3089,6 +3130,105 @@ impl RigAssets {
             fb_lin
         };
 
+        if std::env::var_os("KOIRUSTSU_SKIN_DIAG").is_some() {
+            let mut missing: Vec<String> = Vec::new();
+            if has_skin {
+                for (i, bname) in mesh.meta.bone_names.iter().enumerate() {
+                    let via_vec = part_world_vec
+                        .and_then(|wv| {
+                            mesh.meta
+                                .bone_indices
+                                .get(i)
+                                .copied()
+                                .filter(|&bi| bi >= 0)
+                                .and_then(|bi| wv.get(bi as usize).copied())
+                        })
+                        .is_some();
+                    if !via_vec && !world_map.contains_key(bname) {
+                        missing.push(bname.clone());
+                    }
+                }
+            }
+            let mut fb_verts = 0usize;
+            let mut oob_verts = 0usize;
+            if has_skin {
+                let bm_len = bone_mats.len();
+                for sv in &mesh.vertices {
+                    let mut wsum = 0.0f32;
+                    for k in 0..4 {
+                        let w = sv.weights[k];
+                        if w > 0.0001 {
+                            let bi = sv.bones[k] as usize;
+                            if bi < bm_len {
+                                wsum += w;
+                            } else {
+                                oob_verts += 1;
+                            }
+                        }
+                    }
+                    if wsum <= 0.001 {
+                        fb_verts += 1;
+                    }
+                }
+            }
+            eprintln!(
+                "[skin-diag] mesh={} / {} verts={} bones={} missing_bones={:?} fallback_verts={} oob_weights={} has_skin={}",
+                mesh.meta.name, mesh.meta.mesh_name, mesh.vertices.len(), mesh.meta.bone_names.len(), missing, fb_verts, oob_verts, has_skin
+            );
+            if has_skin && !mesh.vertices.is_empty() {
+                let bm_len = bone_mats.len();
+                let mut ymin = f32::INFINITY;
+                let mut ymax = f32::NEG_INFINITY;
+                let mut xzmax = 0.0f32;
+                let mut worst = 0usize;
+                for (vi, sv) in mesh.vertices.iter().enumerate() {
+                    let p = sv.pos;
+                    let mut sp = Vec3::ZERO;
+                    let mut wsum = 0.0f32;
+                    for k in 0..4 {
+                        let w = sv.weights[k];
+                        if w > 0.0001 {
+                            let bi = sv.bones[k] as usize;
+                            if bi < bm_len {
+                                sp += bone_mats[bi].0.transform_point3(p) * w;
+                                wsum += w;
+                            }
+                        }
+                    }
+                    let wp = if wsum > 0.001 { sp / wsum } else { fallback_parent.transform_point3(p) };
+                    if wp.y < ymin {
+                        ymin = wp.y;
+                        worst = vi;
+                    }
+                    if wp.y > ymax {
+                        ymax = wp.y;
+                    }
+                    let axz = wp.x.abs().max(wp.z.abs());
+                    if axz > xzmax {
+                        xzmax = axz;
+                    }
+                }
+                let sv = &mesh.vertices[worst];
+                let mut wb: Vec<String> = Vec::new();
+                for k in 0..4 {
+                    let w = sv.weights[k];
+                    if w > 0.0001 {
+                        let bi = sv.bones[k] as usize;
+                        let bn = mesh
+                            .meta
+                            .bone_names
+                            .get(bi)
+                            .cloned()
+                            .unwrap_or_else(|| format!("#{bi}"));
+                        wb.push(format!("{bn}:{w:.2}"));
+                    }
+                }
+                eprintln!(
+                    "[skin-diag2] mesh={} ymin={:.3} ymax={:.3} xzmax={:.3} lowv_bind=({:.3},{:.3},{:.3}) lowv_bones=[{}] local_pos=({:.3},{:.3},{:.3})",
+                    mesh.meta.mesh_name, ymin, ymax, xzmax, sv.pos.x, sv.pos.y, sv.pos.z, wb.join(","), mesh.meta.local_pos[0], mesh.meta.local_pos[1], mesh.meta.local_pos[2]
+                );
+            }
+        }
         // Fast zero-allocation path when no blendshapes apply (body, clothes, hair, all accessories!)
         let use_blendshapes = !mesh.meta.blendshapes.is_empty() && !blendshape_weights.is_empty();
         if !use_blendshapes {
