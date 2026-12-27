@@ -442,6 +442,36 @@ impl ItemNameCatalog {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CustomApplyPart {
+    FaceBodyHair,
+    FaceBody,
+    FaceHair,
+    BodyHair,
+    FaceAll,
+    FaceShape,
+    FaceHeadSkin,
+    FaceEyebrow,
+    FaceEyes,
+    FaceNose,
+    FaceLips,
+    FaceMakeup,
+    BodyAll,
+    BodyShape,
+    BodyBust,
+    BodySkin,
+    BodyPaint,
+    BodyNipples,
+    BodyHairLow,
+    HairAll,
+    HairFront,
+    HairBack,
+    HairSide,
+    HairExt,
+    HairColor,
+    HairStyleOnly,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CardSortMode {
     Path,
@@ -1756,21 +1786,179 @@ impl KoiRustsuApp {
         }
     }
 
-    fn apply_custom_from_card(&mut self, path: &Path, mask: u8) {
+    fn apply_custom_from_card(&mut self, path: &Path, part: CustomApplyPart) {
         match crate::card::load_card(path) {
             Ok(src) => {
-                if mask & 1 != 0 {
-                    self.card.custom.face = src.custom.face.clone();
-                }
-                if mask & 2 != 0 {
-                    self.card.custom.body = src.custom.body.clone();
-                }
-                if mask & 4 != 0 {
-                    self.card.custom.hair = src.custom.hair.clone();
+                match part {
+                    CustomApplyPart::FaceBodyHair => {
+                        self.card.custom.face = src.custom.face.clone();
+                        self.card.custom.body = src.custom.body.clone();
+                        self.card.custom.hair = src.custom.hair.clone();
+                    }
+                    CustomApplyPart::FaceBody => {
+                        self.card.custom.face = src.custom.face.clone();
+                        self.card.custom.body = src.custom.body.clone();
+                    }
+                    CustomApplyPart::FaceHair => {
+                        self.card.custom.face = src.custom.face.clone();
+                        self.card.custom.hair = src.custom.hair.clone();
+                    }
+                    CustomApplyPart::BodyHair => {
+                        self.card.custom.body = src.custom.body.clone();
+                        self.card.custom.hair = src.custom.hair.clone();
+                    }
+                    CustomApplyPart::FaceAll => self.card.custom.face = src.custom.face.clone(),
+                    CustomApplyPart::FaceShape => {
+                        self.card.custom.face.shape_value_face = src.custom.face.shape_value_face.clone();
+                    }
+                    CustomApplyPart::FaceHeadSkin => {
+                        let s = &src.custom.face;
+                        let d = &mut self.card.custom.face;
+                        d.head_id = s.head_id;
+                        d.skin_id = s.skin_id;
+                        d.detail_id = s.detail_id;
+                        d.detail_power = s.detail_power;
+                        d.cheek_gloss_power = s.cheek_gloss_power;
+                    }
+                    CustomApplyPart::FaceEyebrow => {
+                        let s = &src.custom.face;
+                        let d = &mut self.card.custom.face;
+                        d.eyebrow_id = s.eyebrow_id;
+                        d.eyebrow_color = s.eyebrow_color;
+                        d.foreground_eyebrow = s.foreground_eyebrow;
+                    }
+                    CustomApplyPart::FaceEyes => {
+                        let s = &src.custom.face;
+                        let d = &mut self.card.custom.face;
+                        d.pupil = s.pupil.clone();
+                        d.hl_up_id = s.hl_up_id;
+                        d.hl_up_color = s.hl_up_color;
+                        d.hl_down_id = s.hl_down_id;
+                        d.hl_down_color = s.hl_down_color;
+                        d.white_id = s.white_id;
+                        d.white_base_color = s.white_base_color;
+                        d.white_sub_color = s.white_sub_color;
+                        d.pupil_width = s.pupil_width;
+                        d.pupil_height = s.pupil_height;
+                        d.pupil_x = s.pupil_x;
+                        d.pupil_y = s.pupil_y;
+                        d.hl_up_y = s.hl_up_y;
+                        d.hl_down_y = s.hl_down_y;
+                        d.eyeline_up_id = s.eyeline_up_id;
+                        d.eyeline_up_weight = s.eyeline_up_weight;
+                        d.eyeline_down_id = s.eyeline_down_id;
+                        d.eyeline_color = s.eyeline_color;
+                        d.foreground_eyes = s.foreground_eyes;
+                    }
+                    CustomApplyPart::FaceNose => self.card.custom.face.nose_id = src.custom.face.nose_id,
+                    CustomApplyPart::FaceLips => {
+                        let s = &src.custom.face;
+                        let d = &mut self.card.custom.face;
+                        d.lip_line_id = s.lip_line_id;
+                        d.lip_line_color = s.lip_line_color;
+                        d.lip_gloss_power = s.lip_gloss_power;
+                        d.double_tooth = s.double_tooth;
+                        d.lip_id = s.lip_id;
+                        d.lip_color = s.lip_color;
+                    }
+                    CustomApplyPart::FaceMakeup => {
+                        let s = &src.custom.face;
+                        let d = &mut self.card.custom.face;
+                        d.mole_id = s.mole_id;
+                        d.mole_color = s.mole_color;
+                        d.mole_layout = s.mole_layout;
+                        d.paint_id = s.paint_id;
+                        d.paint_color = s.paint_color;
+                        d.paint_layout_id = s.paint_layout_id;
+                        d.paint_layout = s.paint_layout;
+                        d.eyeshadow_id = s.eyeshadow_id;
+                        d.eyeshadow_color = s.eyeshadow_color;
+                        d.cheek_id = s.cheek_id;
+                        d.cheek_color = s.cheek_color;
+                    }
+                    CustomApplyPart::BodyAll => self.card.custom.body = src.custom.body.clone(),
+                    CustomApplyPart::BodyShape => {
+                        self.card.custom.body.shape_value_body = src.custom.body.shape_value_body.clone();
+                    }
+                    CustomApplyPart::BodyBust => {
+                        let s = &src.custom.body;
+                        let d = &mut self.card.custom.body;
+                        d.bust_softness = s.bust_softness;
+                        d.bust_weight = s.bust_weight;
+                    }
+                    CustomApplyPart::BodySkin => {
+                        let s = &src.custom.body;
+                        let d = &mut self.card.custom.body;
+                        d.skin_id = s.skin_id;
+                        d.detail_id = s.detail_id;
+                        d.detail_power = s.detail_power;
+                        d.skin_main_color = s.skin_main_color;
+                        d.skin_sub_color = s.skin_sub_color;
+                        d.skin_gloss_power = s.skin_gloss_power;
+                        d.sunburn_id = s.sunburn_id;
+                        d.sunburn_color = s.sunburn_color;
+                    }
+                    CustomApplyPart::BodyPaint => {
+                        let s = &src.custom.body;
+                        let d = &mut self.card.custom.body;
+                        d.paint_id = s.paint_id;
+                        d.paint_color = s.paint_color;
+                        d.paint_layout_id = s.paint_layout_id;
+                        d.paint_layout = s.paint_layout;
+                    }
+                    CustomApplyPart::BodyNipples => {
+                        let s = &src.custom.body;
+                        let d = &mut self.card.custom.body;
+                        d.nip_id = s.nip_id;
+                        d.nip_color = s.nip_color;
+                        d.nip_gloss_power = s.nip_gloss_power;
+                        d.areola_size = s.areola_size;
+                    }
+                    CustomApplyPart::BodyHairLow => {
+                        let s = &src.custom.body;
+                        let d = &mut self.card.custom.body;
+                        d.underhair_id = s.underhair_id;
+                        d.underhair_color = s.underhair_color;
+                        d.nail_color = s.nail_color;
+                    }
+                    CustomApplyPart::HairAll => self.card.custom.hair = src.custom.hair.clone(),
+                    CustomApplyPart::HairFront
+                    | CustomApplyPart::HairBack
+                    | CustomApplyPart::HairSide
+                    | CustomApplyPart::HairExt => {
+                        let idx = match part {
+                            CustomApplyPart::HairBack => 0usize,
+                            CustomApplyPart::HairFront => 1,
+                            CustomApplyPart::HairSide => 2,
+                            _ => 3,
+                        };
+                        if let Some(sp) = src.custom.hair.parts.get(idx).cloned() {
+                            if let Some(dp) = self.card.custom.hair.parts.get_mut(idx) {
+                                *dp = sp;
+                            }
+                        }
+                    }
+                    CustomApplyPart::HairColor => {
+                        for (sp, dp) in src.custom.hair.parts.iter().zip(self.card.custom.hair.parts.iter_mut()) {
+                            dp.base_color = sp.base_color;
+                            dp.start_color = sp.start_color;
+                            dp.end_color = sp.end_color;
+                            dp.outline_color = sp.outline_color;
+                            dp.acs_color = sp.acs_color;
+                        }
+                    }
+                    CustomApplyPart::HairStyleOnly => {
+                        self.card.custom.hair.kind = src.custom.hair.kind;
+                        self.card.custom.hair.gloss_id = src.custom.hair.gloss_id;
+                        for (sp, dp) in src.custom.hair.parts.iter().zip(self.card.custom.hair.parts.iter_mut()) {
+                            dp.id = sp.id;
+                            dp.length = sp.length;
+                        }
+                    }
                 }
                 self.mesh_dirty = true;
                 self.trigger_backend_extract();
-                crate::logger::info("card", format!("applied custom mask={mask} from {}", path.display()));
+                crate::logger::info("card", format!("applied custom {part:?} from {}", path.display()));
             }
             Err(e) => crate::logger::error("card", format!("apply custom failed: {e}")),
         }
@@ -2518,7 +2706,7 @@ impl KoiRustsuApp {
             Primary(PathBuf),
             ApplyFullCostume(PathBuf),
             ApplyAdvancedCostume(PathBuf),
-            ApplyCustomFromCard(PathBuf, u8),
+            ApplyCustomFromCard(PathBuf, CustomApplyPart),
             EnterFolder(String),
             FilterFolder(String, FilterState),
             OpenTagEditor(PathBuf, String, String, String),
@@ -3412,22 +3600,64 @@ impl KoiRustsuApp {
                                                         ui.close_menu();
                                                     }
                                                     ui.separator();
-                                                    if ui.button("Apply Face to Current").clicked() {
-                                                        action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), 1));
-                                                        ui.close_menu();
-                                                    }
-                                                    if ui.button("Apply Body to Current").clicked() {
-                                                        action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), 2));
-                                                        ui.close_menu();
-                                                    }
-                                                    if ui.button("Apply Hair to Current").clicked() {
-                                                        action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), 4));
-                                                        ui.close_menu();
-                                                    }
-                                                    if ui.button("Apply Face+Body+Hair to Current").clicked() {
-                                                        action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), 7));
-                                                        ui.close_menu();
-                                                    }
+                                                    ui.menu_button("Apply to Current \u{25b8}", |ui| {
+                                                        let mut hit: Option<CustomApplyPart> = None;
+                                                        if ui.button("All: Face + Body + Hair").clicked() {
+                                                            hit = Some(CustomApplyPart::FaceBodyHair);
+                                                        }
+                                                        if ui.button("Face + Body").clicked() {
+                                                            hit = Some(CustomApplyPart::FaceBody);
+                                                        }
+                                                        if ui.button("Face + Hair").clicked() {
+                                                            hit = Some(CustomApplyPart::FaceHair);
+                                                        }
+                                                        if ui.button("Body + Hair").clicked() {
+                                                            hit = Some(CustomApplyPart::BodyHair);
+                                                        }
+                                                        ui.separator();
+                                                        ui.menu_button("Face", |ui| {
+                                                            let mut h: Option<CustomApplyPart> = None;
+                                                            if ui.button("Face: All").clicked() { h = Some(CustomApplyPart::FaceAll); }
+                                                            ui.separator();
+                                                            if ui.button("Shape (脸型轮廓)").clicked() { h = Some(CustomApplyPart::FaceShape); }
+                                                            if ui.button("Head & Skin (头型/肤质)").clicked() { h = Some(CustomApplyPart::FaceHeadSkin); }
+                                                            if ui.button("Eyebrows (眉毛)").clicked() { h = Some(CustomApplyPart::FaceEyebrow); }
+                                                            if ui.button("Eyes (眼睛)").clicked() { h = Some(CustomApplyPart::FaceEyes); }
+                                                            if ui.button("Nose (鼻子)").clicked() { h = Some(CustomApplyPart::FaceNose); }
+                                                            if ui.button("Lips/Mouth (嘴/唇)").clicked() { h = Some(CustomApplyPart::FaceLips); }
+                                                            if ui.button("Makeup (妆)").clicked() { h = Some(CustomApplyPart::FaceMakeup); }
+                                                            if let Some(p) = h { hit = Some(p); ui.close_menu(); }
+                                                        });
+                                                        ui.menu_button("Body", |ui| {
+                                                            let mut h: Option<CustomApplyPart> = None;
+                                                            if ui.button("Body: All").clicked() { h = Some(CustomApplyPart::BodyAll); }
+                                                            ui.separator();
+                                                            if ui.button("Shape (体型滑块)").clicked() { h = Some(CustomApplyPart::BodyShape); }
+                                                            if ui.button("Bust (胸部)").clicked() { h = Some(CustomApplyPart::BodyBust); }
+                                                            if ui.button("Skin (皮肤/晒痕)").clicked() { h = Some(CustomApplyPart::BodySkin); }
+                                                            if ui.button("Paint (涂装)").clicked() { h = Some(CustomApplyPart::BodyPaint); }
+                                                            if ui.button("Nipples (乳头)").clicked() { h = Some(CustomApplyPart::BodyNipples); }
+                                                            if ui.button("Underhair & Nails (下毛/指甲)").clicked() { h = Some(CustomApplyPart::BodyHairLow); }
+                                                            if let Some(p) = h { hit = Some(p); ui.close_menu(); }
+                                                        });
+                                                        ui.menu_button("Hair", |ui| {
+                                                            let mut h: Option<CustomApplyPart> = None;
+                                                            if ui.button("Hair: All").clicked() { h = Some(CustomApplyPart::HairAll); }
+                                                            ui.separator();
+                                                            if ui.button("Front (前发)").clicked() { h = Some(CustomApplyPart::HairFront); }
+                                                            if ui.button("Back (后发)").clicked() { h = Some(CustomApplyPart::HairBack); }
+                                                            if ui.button("Side (侧发)").clicked() { h = Some(CustomApplyPart::HairSide); }
+                                                            if ui.button("Ext (扩展发型)").clicked() { h = Some(CustomApplyPart::HairExt); }
+                                                            ui.separator();
+                                                            if ui.button("Color only (只换发色)").clicked() { h = Some(CustomApplyPart::HairColor); }
+                                                            if ui.button("Style only (只换发型)").clicked() { h = Some(CustomApplyPart::HairStyleOnly); }
+                                                            if let Some(p) = h { hit = Some(p); ui.close_menu(); }
+                                                        });
+                                                        if let Some(p) = hit {
+                                                            action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), p));
+                                                            ui.close_menu();
+                                                        }
+                                                    });
                                                 }
                                                 CatalogKind::Coordinates => {
                                                     if ui.button("Apply Costume").clicked() {
