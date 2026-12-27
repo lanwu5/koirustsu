@@ -2858,12 +2858,18 @@ impl KoiRustsuApp {
                 }
             });
 
-            // Folder tree docked on the left side of the browser tab
-            let tree_rows = build_folder_tree_rows(&b.entries);
+            // Folder tree docked on the left side of the browser tab (nodes collapsed by default)
+            let tree_nodes = build_folder_tree(&b.entries);
+            let tree_total = count_folder_nodes(&tree_nodes);
             let tree_id = match kind {
                 CatalogKind::Cards => "cards_folder_tree_panel",
                 CatalogKind::Coordinates => "coords_folder_tree_panel",
             };
+            let tree_root_salt = b
+                .folders
+                .get(b.selected_folder)
+                .map(|(_, d)| d.to_string_lossy().into_owned())
+                .unwrap_or_default();
             egui::SidePanel::left(tree_id)
                 .resizable(true)
                 .default_width(168.0)
@@ -2876,7 +2882,7 @@ impl KoiRustsuApp {
                 )
                 .show_inside(ui, |ui| {
                     ui.label(
-                        RichText::new(format!("Folders ({})", tree_rows.len()))
+                        RichText::new(format!("Folders ({tree_total})"))
                             .strong()
                             .size(11.5)
                             .color(Color32::from_rgb(185, 195, 220)),
@@ -2925,18 +2931,15 @@ impl KoiRustsuApp {
                             {
                                 jump = Some(String::new());
                             }
-                            for (depth, name, path) in &tree_rows {
-                                let label = format!("{}{}", "  ".repeat(*depth), name);
-                                let sel = !b.current_subpath.is_empty() && &b.current_subpath == path;
-                                if ui
-                                    .selectable_label(sel, RichText::new(label).size(11.5))
-                                    .on_hover_text(path.as_str())
-                                    .clicked()
-                                {
-                                    jump = Some(path.clone());
-                                }
-                            }
-                            if tree_rows.is_empty() {
+                            let node_id_prefix = format!("{tree_id}:{tree_root_salt}");
+                            show_folder_tree_nodes(
+                                ui,
+                                &tree_nodes,
+                                &b.current_subpath,
+                                &node_id_prefix,
+                                &mut jump,
+                            );
+                            if tree_nodes.is_empty() {
                                 ui.label(
                                     RichText::new(if b.entries.is_empty() {
                                         if b.scanning { "Scanning..." } else { "No subfolders" }
@@ -9155,7 +9158,13 @@ impl eframe::App for KoiRustsuApp {
     }
 }
 
-fn build_folder_tree_rows(entries: &[CardEntry]) -> Vec<(usize, String, String)> {
+struct FolderNode {
+    name: String,
+    path: String,
+    children: Vec<FolderNode>,
+}
+
+fn build_folder_tree(entries: &[CardEntry]) -> Vec<FolderNode> {
     let mut set: BTreeSet<String> = BTreeSet::new();
     for e in entries {
         if e.rel_dir.is_empty() {
@@ -9170,13 +9179,78 @@ fn build_folder_tree_rows(entries: &[CardEntry]) -> Vec<(usize, String, String)>
             set.insert(acc.clone());
         }
     }
-    set.into_iter()
-        .map(|path| {
-            let depth = path.matches('/').count();
-            let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_string();
-            (depth, name, path)
-        })
-        .collect()
+    let paths: Vec<&str> = set.iter().map(|s| s.as_str()).collect();
+    build_folder_level(&paths)
+}
+
+fn build_folder_level(paths: &[&str]) -> Vec<FolderNode> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < paths.len() {
+        let p = paths[i];
+        let child_prefix = format!("{p}/");
+        let mut j = i + 1;
+        while j < paths.len() && paths[j].starts_with(&child_prefix) {
+            j += 1;
+        }
+        let children = build_folder_level(&paths[i + 1..j]);
+        let name = p.rsplit('/').next().unwrap_or(p).to_string();
+        out.push(FolderNode {
+            name,
+            path: p.to_string(),
+            children,
+        });
+        i = j;
+    }
+    out
+}
+
+fn count_folder_nodes(nodes: &[FolderNode]) -> usize {
+    nodes.iter().map(|n| 1 + count_folder_nodes(&n.children)).sum()
+}
+
+fn show_folder_tree_nodes(
+    ui: &mut egui::Ui,
+    nodes: &[FolderNode],
+    current_subpath: &str,
+    id_prefix: &str,
+    jump: &mut Option<String>,
+) {
+    for node in nodes {
+        let sel = !current_subpath.is_empty() && current_subpath == node.path;
+        if node.children.is_empty() {
+            if ui
+                .selectable_label(sel, RichText::new(&node.name).size(11.5))
+                .on_hover_text(node.path.as_str())
+                .clicked()
+            {
+                *jump = Some(node.path.clone());
+            }
+            continue;
+        }
+        let is_ancestor_of_sel = !current_subpath.is_empty()
+            && (current_subpath == node.path
+                || current_subpath.starts_with(&format!("{}/", node.path)));
+        let id = ui.make_persistent_id((id_prefix, "foldernode", node.path.as_str()));
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            is_ancestor_of_sel,
+        );
+        state
+            .show_header(ui, |ui| {
+                if ui
+                    .selectable_label(sel, RichText::new(&node.name).size(11.5))
+                    .on_hover_text(node.path.as_str())
+                    .clicked()
+                {
+                    *jump = Some(node.path.clone());
+                }
+            })
+            .body(|ui| {
+                show_folder_tree_nodes(ui, &node.children, current_subpath, id_prefix, jump);
+            });
+    }
 }
 
 fn favorite_folder_label(key: &str) -> String {
