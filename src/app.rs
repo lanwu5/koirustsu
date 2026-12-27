@@ -5876,7 +5876,6 @@ impl KoiRustsuApp {
         let busy = self.mod_dl_rx.is_some();
         let status = self.mod_dl_msg.clone();
         let mut clicked: Option<String> = None;
-        let mut web_click: Option<String> = None;
         egui::Area::new(egui::Id::new("missing_mods_banner"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 54.0))
             .order(egui::Order::Foreground)
@@ -5895,15 +5894,12 @@ impl KoiRustsuApp {
                                         .color(Color32::from_rgb(255, 220, 180)),
                                 )
                                 .on_hover_text(format!("Slots: {slots}"));
-                                if ui.add_enabled(!busy, egui::Button::new("Download")).clicked() {
-                                    clicked = Some(guid.clone());
-                                }
                                 if ui
-                                    .button("Find")
-                                    .on_hover_text("Open KK Archive (koikatsucards.com) search for this GUID")
+                                    .add_enabled(!busy, egui::Button::new("Download"))
+                                    .on_hover_text("Look up this GUID in the public Sideloader Modpack index; if it is not there, the KK Archive (koikatsucards.com) search opens in your browser")
                                     .clicked()
                                 {
-                                    web_click = Some(guid.clone());
+                                    clicked = Some(guid.clone());
                                 }
                             }
                         });
@@ -5918,11 +5914,6 @@ impl KoiRustsuApp {
             });
         if let Some(g) = clicked {
             self.start_mod_download(g);
-        }
-        if let Some(g) = web_click {
-            let url = format!("https://koikatsucards.com/mod_library?q={}", url_encode_component(&g));
-            crate::logger::info("mod-dl", format!("open {url}"));
-            let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
         }
     }
 
@@ -5990,7 +5981,13 @@ impl KoiRustsuApp {
                 self.mod_dl_msg = Some((format!("Downloaded {guid}. Reloading assets..."), false));
                 self.reload_assets_now();
             } else {
-                self.mod_dl_msg = Some((format!("Download failed for {guid}: {msg}"), true));
+                let url = format!("https://koikatsucards.com/mod_library?q={}", url_encode_component(&guid));
+                crate::logger::info("mod-dl", format!("fallback open {url} ({msg})"));
+                let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+                self.mod_dl_msg = Some((
+                    format!("Not in public modpack; opened KK Archive search for {guid} in your browser"),
+                    true,
+                ));
             }
         }
     }
