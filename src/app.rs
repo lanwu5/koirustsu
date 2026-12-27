@@ -1756,6 +1756,26 @@ impl KoiRustsuApp {
         }
     }
 
+    fn apply_custom_from_card(&mut self, path: &Path, mask: u8) {
+        match crate::card::load_card(path) {
+            Ok(src) => {
+                if mask & 1 != 0 {
+                    self.card.custom.face = src.custom.face.clone();
+                }
+                if mask & 2 != 0 {
+                    self.card.custom.body = src.custom.body.clone();
+                }
+                if mask & 4 != 0 {
+                    self.card.custom.hair = src.custom.hair.clone();
+                }
+                self.mesh_dirty = true;
+                self.trigger_backend_extract();
+                crate::logger::info("card", format!("applied custom mask={mask} from {}", path.display()));
+            }
+            Err(e) => crate::logger::error("card", format!("apply custom failed: {e}")),
+        }
+    }
+
     fn apply_costume_from_path(&mut self, path: &Path, selection: Option<&CostumeApplySelection>) {
         match load_coordinate(path) {
             Ok(coord) => self.apply_loaded_costume(&coord, selection),
@@ -2498,6 +2518,7 @@ impl KoiRustsuApp {
             Primary(PathBuf),
             ApplyFullCostume(PathBuf),
             ApplyAdvancedCostume(PathBuf),
+            ApplyCustomFromCard(PathBuf, u8),
             EnterFolder(String),
             FilterFolder(String, FilterState),
             OpenTagEditor(PathBuf, String, String, String),
@@ -3390,6 +3411,23 @@ impl KoiRustsuApp {
                                                         action = Some(PendingAction::Primary(p_clone.clone()));
                                                         ui.close_menu();
                                                     }
+                                                    ui.separator();
+                                                    if ui.button("Apply Face to Current").clicked() {
+                                                        action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), 1));
+                                                        ui.close_menu();
+                                                    }
+                                                    if ui.button("Apply Body to Current").clicked() {
+                                                        action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), 2));
+                                                        ui.close_menu();
+                                                    }
+                                                    if ui.button("Apply Hair to Current").clicked() {
+                                                        action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), 4));
+                                                        ui.close_menu();
+                                                    }
+                                                    if ui.button("Apply Face+Body+Hair to Current").clicked() {
+                                                        action = Some(PendingAction::ApplyCustomFromCard(p_clone.clone(), 7));
+                                                        ui.close_menu();
+                                                    }
                                                 }
                                                 CatalogKind::Coordinates => {
                                                     if ui.button("Apply Costume").clicked() {
@@ -3509,6 +3547,7 @@ impl KoiRustsuApp {
                 },
                 PendingAction::ApplyFullCostume(p) => self.apply_costume_from_path(&p, None),
                 PendingAction::ApplyAdvancedCostume(p) => self.open_advanced_costume_modal(&p),
+                PendingAction::ApplyCustomFromCard(p, mask) => self.apply_custom_from_card(&p, mask),
                 PendingAction::EnterFolder(rel) => {
                     let b = self.browser_mut(kind);
                     b.current_subpath = rel;
