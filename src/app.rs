@@ -2732,9 +2732,10 @@ impl KoiRustsuApp {
         if !self.left_panel_open {
             return;
         }
+        let browser_tab = matches!(self.active_tab, NavTab::Cards | NavTab::Costumes);
         egui::SidePanel::left("left_drawer")
             .resizable(true)
-            .default_width(365.0)
+            .default_width(if browser_tab { 560.0 } else { 365.0 })
             .min_width(280.0)
             .max_width(860.0)
             .frame(
@@ -2857,64 +2858,103 @@ impl KoiRustsuApp {
                 }
             });
 
-            // Folder tree built from the scanned entries' relative folders
+            // Folder tree docked on the left side of the browser tab
             let tree_rows = build_folder_tree_rows(&b.entries);
-            if !tree_rows.is_empty() {
-                let tree_id = match kind {
-                    CatalogKind::Cards => "cards_folder_tree",
-                    CatalogKind::Coordinates => "coords_folder_tree",
-                };
-                egui::CollapsingHeader::new(RichText::new(format!("Folders ({})", tree_rows.len())).size(12.0))
-                    .id_salt(tree_id)
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        let mut jump: Option<String> = None;
-                        egui::ScrollArea::vertical()
-                            .id_salt((tree_id, "scroll"))
-                            .max_height(150.0)
-                            .show(ui, |ui| {
-                                if ui.selectable_label(b.current_subpath.is_empty(), "(root)").clicked() {
-                                    jump = Some(String::new());
-                                }
-                                for (depth, name, path) in &tree_rows {
-                                    let label = format!("{}{}", "    ".repeat(*depth), name);
-                                    let sel = !b.current_subpath.is_empty() && &b.current_subpath == path;
-                                    if ui.selectable_label(sel, label).clicked() {
-                                        jump = Some(path.clone());
-                                    }
-                                }
-                            });
-                        if let Some(p) = jump {
-                            b.current_subpath = p;
-                            b.search.clear();
-                            b.folder_filters.clear();
-                            b.fav_tab = false;
-                        }
-                        // Favorite current folder toggle
-                        let cur_key = b
-                            .folders
-                            .get(b.selected_folder)
-                            .map(|(_, d)| {
-                                if b.current_subpath.is_empty() {
-                                    d.to_string_lossy().into_owned()
-                                } else {
-                                    d.join(b.current_subpath.replace('/', "\\")).to_string_lossy().into_owned()
-                                }
-                            })
-                            .unwrap_or_default();
-                        if !cur_key.is_empty() {
-                            let is_fav = b.fav_folders.iter().any(|x| x == &cur_key);
-                            let btn_lbl = if is_fav { "★ Unfavorite folder" } else { "☆ Favorite folder" };
-                            if ui.small_button(btn_lbl).clicked() {
-                                if is_fav {
-                                    b.fav_folders.retain(|x| x != &cur_key);
-                                } else {
-                                    b.fav_folders.push(cur_key);
-                                }
+            let tree_id = match kind {
+                CatalogKind::Cards => "cards_folder_tree_panel",
+                CatalogKind::Coordinates => "coords_folder_tree_panel",
+            };
+            egui::SidePanel::left(tree_id)
+                .resizable(true)
+                .default_width(168.0)
+                .width_range(110.0..=340.0)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(22, 26, 38))
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(42, 50, 70)))
+                        .inner_margin(egui::Margin::same(6)),
+                )
+                .show_inside(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("Folders ({})", tree_rows.len()))
+                            .strong()
+                            .size(11.5)
+                            .color(Color32::from_rgb(185, 195, 220)),
+                    );
+                    // Favorite current folder toggle
+                    let cur_key = b
+                        .folders
+                        .get(b.selected_folder)
+                        .map(|(_, d)| {
+                            if b.current_subpath.is_empty() {
+                                d.to_string_lossy().into_owned()
+                            } else {
+                                d.join(b.current_subpath.replace('/', "\\"))
+                                    .to_string_lossy()
+                                    .into_owned()
+                            }
+                        })
+                        .unwrap_or_default();
+                    if !cur_key.is_empty() {
+                        let is_fav = b.fav_folders.iter().any(|x| x == &cur_key);
+                        let btn_lbl = if is_fav { "★ Unfavorite" } else { "☆ Favorite" };
+                        if ui
+                            .small_button(btn_lbl)
+                            .on_hover_text("Favorite / unfavorite the current folder")
+                            .clicked()
+                        {
+                            if is_fav {
+                                b.fav_folders.retain(|x| x != &cur_key);
+                            } else {
+                                b.fav_folders.push(cur_key);
                             }
                         }
-                    });
-            }
+                    }
+                    ui.separator();
+                    let mut jump: Option<String> = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt((tree_id, "scroll"))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    b.current_subpath.is_empty(),
+                                    RichText::new("(root)").size(11.5),
+                                )
+                                .clicked()
+                            {
+                                jump = Some(String::new());
+                            }
+                            for (depth, name, path) in &tree_rows {
+                                let label = format!("{}{}", "  ".repeat(*depth), name);
+                                let sel = !b.current_subpath.is_empty() && &b.current_subpath == path;
+                                if ui
+                                    .selectable_label(sel, RichText::new(label).size(11.5))
+                                    .on_hover_text(path.as_str())
+                                    .clicked()
+                                {
+                                    jump = Some(path.clone());
+                                }
+                            }
+                            if tree_rows.is_empty() {
+                                ui.label(
+                                    RichText::new(if b.entries.is_empty() {
+                                        if b.scanning { "Scanning..." } else { "No subfolders" }
+                                    } else {
+                                        "No subfolders"
+                                    })
+                                    .size(10.5)
+                                    .color(Color32::from_rgb(130, 140, 165)),
+                                );
+                            }
+                        });
+                    if let Some(p) = jump {
+                        b.current_subpath = p;
+                        b.search.clear();
+                        b.folder_filters.clear();
+                        b.fav_tab = false;
+                    }
+                });
         }
         // Mirror favorites between card/costume browsers so both share one list
         if kind == CatalogKind::Cards {
