@@ -640,6 +640,8 @@ pub struct KoiRustsuApp {
     char_height_ratio: f32,
     pending_audit_warnings: Option<Vec<String>>,
     missing_mods: std::collections::BTreeMap<String, Vec<String>>,
+    mod_dl_rx: Option<std::sync::mpsc::Receiver<(String, bool, String)>>,
+    mod_dl_msg: Option<(String, bool)>,
     console_open: bool,
     console_filter: String,
     console_min_level: u8,
@@ -1006,6 +1008,8 @@ impl KoiRustsuApp {
             char_height_ratio: 1.0,
             pending_audit_warnings: None,
             missing_mods: std::collections::BTreeMap::new(),
+            mod_dl_rx: None,
+            mod_dl_msg: None,
             console_open: false,
             console_filter: String::new(),
             console_min_level: 0,
@@ -5860,10 +5864,18 @@ impl KoiRustsuApp {
         }
     }
 
-    fn draw_missing_mods_banner(&self, ctx: &egui::Context) {
+    fn draw_missing_mods_banner(&mut self, ctx: &egui::Context) {
         if self.missing_mods.is_empty() {
             return;
         }
+        let items: Vec<(String, usize, String)> = self
+            .missing_mods
+            .iter()
+            .map(|(g, t)| (g.clone(), t.len(), t.join(", ")))
+            .collect();
+        let busy = self.mod_dl_rx.is_some();
+        let status = self.mod_dl_msg.clone();
+        let mut clicked: Option<String> = None;
         egui::Area::new(egui::Id::new("missing_mods_banner"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 54.0))
             .order(egui::Order::Foreground)
@@ -5876,16 +5888,108 @@ impl KoiRustsuApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Missing mods:").strong().color(Color32::from_rgb(255, 170, 170)));
-                            for (guid, tags) in &self.missing_mods {
+                            for (guid, n, slots) in &items {
                                 ui.label(
-                                    RichText::new(format!("{guid} x{}", tags.len()))
+                                    RichText::new(format!("{guid} x{n}"))
                                         .color(Color32::from_rgb(255, 220, 180)),
                                 )
-                                .on_hover_text(format!("Slots: {}", tags.join(", ")));
+                                .on_hover_text(format!("Slots: {slots}"));
+                                if ui.add_enabled(!busy, egui::Button::new("Download")).clicked() {
+                                    clicked = Some(guid.clone());
+                                }
                             }
                         });
+                        if let Some((msg, is_err)) = &status {
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(11.0)
+                                    .color(if *is_err { Color32::from_rgb(255, 150, 150) } else { Color32::from_rgb(190, 230, 190) }),
+                            );
+                        }
                     });
             });
+        if let Some(g) = clicked {
+            self.start_mod_download(g);
+        }
+    }
+
+    fn start_mod_download(&mut self, guid: String) {
+        if self.mod_dl_rx.is_some() {
+            return;
+        }
+        let mods_dir = self
+            .abdata_dir
+            .parent()
+            .map(|p| p.join("mods"))
+            .unwrap_or_else(|| PathBuf::from("mods"));
+        let script = self
+            .script_path
+            .parent()
+            .map(|p| p.join("kk_mod_dl.py"))
+            .unwrap_or_else(|| PathBuf::from("python/kk_mod_dl.py"));
+        let py = self.python_exe.clone();
+        let cache = self.cache_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.mod_dl_rx = Some(rx);
+        self.mod_dl_msg = Some((format!("Downloading {guid} ... (first run crawls the public index, may take a few minutes)"), false));
+        std::thread::spawn(move || {
+            let out = std::process::Command::new(&py)
+                .arg(&script)
+                .arg("--mods-dir")
+                .arg(&mods_dir)
+                .arg("--cache-dir")
+                .arg(&cache)
+                .arg("--guid")
+                .arg(&guid)
+                .output();
+            let (ok, msg) = match out {
+                Ok(o) => {
+                    let s = String::from_utf8_lossy(&o.stdout).into_owned();
+                    let line = s
+                        .lines()
+                        .rev()
+                        .find(|l| l.trim_start().starts_with('{'))
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let ok = line.contains("\"ok\": true") || line.contains("\"ok\":true");
+                    (ok, line.chars().take(240).collect::<String>())
+                }
+                Err(e) => (false, format!("spawn failed: {e}")),
+            };
+            let _ = tx.send((guid, ok, msg));
+        });
+    }
+
+    fn poll_mod_download(&mut self) {
+        let res = match &self.mod_dl_rx {
+            Some(rx) => match rx.try_recv() {
+                Ok(v) => Some(v),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((String::new(), false, "channel closed".to_string())),
+            },
+            None => None,
+        };
+        if let Some((guid, ok, msg)) = res {
+            self.mod_dl_rx = None;
+            crate::logger::info("mod-dl", format!("{guid}: ok={ok} {msg}"));
+            if ok {
+                self.mod_dl_msg = Some((format!("Downloaded {guid}. Reloading assets..."), false));
+                self.reload_assets_now();
+            } else {
+                self.mod_dl_msg = Some((format!("Download failed for {guid}: {msg}"), true));
+            }
+        }
+    }
+
+    fn reload_assets_now(&mut self) {
+        self.backend = BackendWorker::spawn(
+            self.python_exe.clone(),
+            self.script_path.clone(),
+            self.abdata_dir.clone(),
+            self.cache_dir.clone(),
+        );
+        self.trigger_backend_extract();
     }
 
     fn draw_outfit_tab(&mut self, ui: &mut egui::Ui) {
@@ -8109,6 +8213,7 @@ impl eframe::App for KoiRustsuApp {
         }
 
         self.poll_backend(ctx);
+        self.poll_mod_download();
         self.poll_browser_scans(ctx);
 
         let t = self.start_time.elapsed().as_secs_f32();
