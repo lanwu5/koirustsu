@@ -2829,7 +2829,7 @@ impl KoiRustsuApp {
 
             let sort_mode = b.sort_mode;
             let sort_desc = b.sort_desc;
-            if sort_mode != CardSortMode::Path {
+            if sort_mode != CardSortMode::Path || sort_desc {
                 if matches!(sort_mode, CardSortMode::Mtime | CardSortMode::Size) {
                     let missing: Vec<PathBuf> = {
                         let entries = &b.entries;
