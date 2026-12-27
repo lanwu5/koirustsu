@@ -63,6 +63,8 @@ pub(crate) struct AppConfig {
     pub right_panel_open: bool,
     pub show_cloth_state_menu: bool,
     pub show_camera_presets: bool,
+    pub card_sort_mode: String,
+    pub card_sort_desc: bool,
     pub reset_outfit_on_card_switch: bool,
     pub advanced_costumes: bool,
     pub advanced_filters: bool,
@@ -103,6 +105,8 @@ impl Default for AppConfig {
             right_panel_open: true,
             show_cloth_state_menu: true,
             show_camera_presets: false,
+            card_sort_mode: "path".to_string(),
+            card_sort_desc: false,
             reset_outfit_on_card_switch: true,
             advanced_costumes: false,
             advanced_filters: false,
@@ -432,6 +436,41 @@ impl ItemNameCatalog {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CardSortMode {
+    Path,
+    Name,
+    Mtime,
+    Size,
+}
+
+impl CardSortMode {
+    fn label(self) -> &'static str {
+        match self {
+            CardSortMode::Path => "Path",
+            CardSortMode::Name => "Name",
+            CardSortMode::Mtime => "Modified",
+            CardSortMode::Size => "Size",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            CardSortMode::Path => "path",
+            CardSortMode::Name => "name",
+            CardSortMode::Mtime => "mtime",
+            CardSortMode::Size => "size",
+        }
+    }
+    fn from_key(s: &str) -> Self {
+        match s {
+            "name" => CardSortMode::Name,
+            "mtime" => CardSortMode::Mtime,
+            "size" => CardSortMode::Size,
+            _ => CardSortMode::Path,
+        }
+    }
+}
+
 struct BrowserState {
     folders: Vec<(String, PathBuf)>,
     selected_folder: usize,
@@ -446,6 +485,9 @@ struct BrowserState {
     folder_filters: HashMap<String, FilterState>,
     adv_filter: AdvancedCardFilter,
     show_card_meta_badges: bool,
+    sort_mode: CardSortMode,
+    sort_desc: bool,
+    sort_meta: HashMap<PathBuf, (i64, u64)>,
     scan_seq: u64,
     scanning: bool,
     scan_rx: Option<mpsc::Receiver<(u64, Vec<CardEntry>, Vec<String>)>>,
@@ -467,6 +509,9 @@ impl BrowserState {
             folder_filters: HashMap::new(),
             adv_filter: AdvancedCardFilter::default(),
             show_card_meta_badges: false,
+            sort_mode: CardSortMode::Path,
+            sort_desc: false,
+            sort_meta: HashMap::new(),
             scan_seq: 0,
             scanning: false,
             scan_rx: None,
@@ -834,6 +879,8 @@ impl KoiRustsuApp {
         };
         let mut card_browser = BrowserState::new(card_folders);
         card_browser.show_card_meta_badges = cfg.show_card_meta_badges;
+        card_browser.sort_mode = CardSortMode::from_key(&cfg.card_sort_mode);
+        card_browser.sort_desc = cfg.card_sort_desc;
         let mut app = Self {
             renderer,
             camera: CameraState {
@@ -877,7 +924,12 @@ impl KoiRustsuApp {
             config_status_msg: String::new(),
             card_db,
             card_browser,
-            costume_browser: BrowserState::new(coord_folders),
+            costume_browser: {
+                let mut cb = BrowserState::new(coord_folders);
+                cb.sort_mode = CardSortMode::from_key(&cfg.card_sort_mode);
+                cb.sort_desc = cfg.card_sort_desc;
+                cb
+            },
             all_known_tags,
             tag_editor: None,
             quick_tag_input: String::new(),
@@ -1009,6 +1061,8 @@ impl KoiRustsuApp {
             right_panel_open: self.right_panel_open,
             show_cloth_state_menu: self.show_cloth_state_menu,
             show_camera_presets: self.show_camera_presets,
+            card_sort_mode: self.card_browser.sort_mode.key().to_string(),
+            card_sort_desc: self.card_browser.sort_desc,
             reset_outfit_on_card_switch: self.reset_outfit_on_card_switch,
             advanced_costumes: self.advanced_costumes,
             advanced_filters: self.advanced_filters,
@@ -1049,6 +1103,11 @@ impl KoiRustsuApp {
         self.right_panel_open = cfg.right_panel_open;
         self.show_cloth_state_menu = cfg.show_cloth_state_menu;
         self.show_camera_presets = cfg.show_camera_presets;
+        let sort_mode = CardSortMode::from_key(&cfg.card_sort_mode);
+        self.card_browser.sort_mode = sort_mode;
+        self.card_browser.sort_desc = cfg.card_sort_desc;
+        self.costume_browser.sort_mode = sort_mode;
+        self.costume_browser.sort_desc = cfg.card_sort_desc;
         self.reset_outfit_on_card_switch = cfg.reset_outfit_on_card_switch;
         self.advanced_costumes = cfg.advanced_costumes;
         self.advanced_filters = cfg.advanced_filters;
@@ -2388,6 +2447,25 @@ impl KoiRustsuApp {
                 CatalogKind::Coordinates => &mut self.costume_browser,
             };
 
+            // Sort controls
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Sort").size(11.0).color(Color32::from_rgb(150, 160, 185)));
+                let sort_id = match kind {
+                    CatalogKind::Cards => "cards_sort_combo",
+                    CatalogKind::Coordinates => "coords_sort_combo",
+                };
+                egui::ComboBox::from_id_salt(sort_id)
+                    .width(92.0)
+                    .selected_text(RichText::new(b.sort_mode.label()).size(11.5))
+                    .show_ui(ui, |ui| {
+                        for m in [CardSortMode::Path, CardSortMode::Name, CardSortMode::Mtime, CardSortMode::Size] {
+                            ui.selectable_value(&mut b.sort_mode, m, m.label());
+                        }
+                    });
+                if ui.button(RichText::new(if b.sort_desc { "Desc" } else { "Asc" }).size(11.0)).clicked() {
+                    b.sort_desc = !b.sort_desc;
+                }
+            });
             // Search box + Filters toggle
             let adv_active_count = if advanced_filters_on && kind == CatalogKind::Cards {
                 b.adv_filter.active_count()
@@ -2701,6 +2779,63 @@ impl KoiRustsuApp {
                 }
             }
 
+            let sort_mode = b.sort_mode;
+            let sort_desc = b.sort_desc;
+            if sort_mode != CardSortMode::Path {
+                if matches!(sort_mode, CardSortMode::Mtime | CardSortMode::Size) {
+                    let missing: Vec<PathBuf> = {
+                        let entries = &b.entries;
+                        let meta = &b.sort_meta;
+                        entries.iter().filter(|e| !meta.contains_key(&e.path)).map(|e| e.path.clone()).collect()
+                    };
+                    if !missing.is_empty() {
+                        let mut add: Vec<(PathBuf, (i64, u64))> = Vec::with_capacity(missing.len());
+                        for p in missing {
+                            let (m, sz) = std::fs::metadata(&p)
+                                .map(|md| {
+                                    let mm = md
+                                        .modified()
+                                        .ok()
+                                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                        .map(|d| d.as_nanos() as i64)
+                                        .unwrap_or(0);
+                                    (mm, md.len())
+                                })
+                                .unwrap_or((0, 0));
+                            add.push((p, (m, sz)));
+                        }
+                        for (p, k) in add {
+                            b.sort_meta.insert(p, k);
+                        }
+                    }
+                }
+                let entries = &b.entries;
+                let meta = &b.sort_meta;
+                match sort_mode {
+                    CardSortMode::Name => {
+                        filtered_items.sort_by(|&x, &y| {
+                            let nx = entries[x].name.chars().map(|c| c.to_ascii_lowercase());
+                            let ny = entries[y].name.chars().map(|c| c.to_ascii_lowercase());
+                            nx.cmp(ny)
+                        });
+                    }
+                    CardSortMode::Mtime | CardSortMode::Size => {
+                        filtered_items.sort_by(|&x, &y| {
+                            let a = meta.get(&entries[x].path).copied().unwrap_or((0, 0));
+                            let c = meta.get(&entries[y].path).copied().unwrap_or((0, 0));
+                            if sort_mode == CardSortMode::Mtime {
+                                a.0.cmp(&c.0)
+                            } else {
+                                a.1.cmp(&c.1)
+                            }
+                        });
+                    }
+                    CardSortMode::Path => {}
+                }
+                if sort_desc {
+                    filtered_items.reverse();
+                }
+            }
             enum GridItem {
                 Folder(usize),
                 Entry(usize),
