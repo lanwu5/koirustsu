@@ -19,7 +19,7 @@ use crate::procedural::{build_floor_disc, build_procedural_character};
 use crate::renderer::{CameraState, SceneRenderer};
 use crate::rig::{DynamicBoneSolver, PoseParams, RigAssets};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
-use glam::Vec3;
+use glam::{Vec3, Vec4};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
@@ -655,6 +655,65 @@ impl BrowserState {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum PickLayer {
+    Accessory(usize),
+    Hair(usize),
+    Cloth(usize),
+    Body,
+    Face,
+    Other(String),
+}
+
+impl PickLayer {
+    fn classify(name: &str) -> Option<PickLayer> {
+        let n = name.to_ascii_lowercase();
+        if n.starts_with("floor") {
+            return None;
+        }
+        if let Some(rest) = name.strip_prefix("acc_") {
+            if let Some(num) = rest.split('_').next().and_then(|s| s.parse::<usize>().ok()) {
+                return Some(PickLayer::Accessory(num));
+            }
+        }
+        if let Some(rest) = name.strip_prefix("hair_") {
+            if let Some(num) = rest.split('_').next().and_then(|s| s.parse::<usize>().ok()) {
+                return Some(PickLayer::Hair(num));
+            }
+        }
+        if let Some(rest) = name.strip_prefix("cloth_") {
+            if let Some(num) = rest.split('_').next().and_then(|s| s.parse::<usize>().ok()) {
+                return Some(PickLayer::Cloth(num));
+            }
+        }
+        if name.starts_with("top_sub_") {
+            return Some(PickLayer::Cloth(0));
+        }
+        if n.contains("face")
+            || n.starts_with("cf_o_")
+            || n.contains("head")
+            || n.contains("eye")
+            || n.contains("mayuge")
+            || n.contains("tooth")
+            || n.contains("tang")
+        {
+            return Some(PickLayer::Face);
+        }
+        if n.contains("body") {
+            return Some(PickLayer::Body);
+        }
+        Some(PickLayer::Other(name.to_string()))
+    }
+}
+
+struct PickMesh {
+    layer: PickLayer,
+    positions: Vec<Vec3>,
+    indices: Vec<u32>,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+}
+
 pub struct KoiRustsuApp {
     renderer: SceneRenderer,
     camera: CameraState,
@@ -725,6 +784,8 @@ pub struct KoiRustsuApp {
     show_acc_main: bool,
     show_acc_sub: bool,
     acc_hidden: Vec<bool>, // per accessory slot: true = hidden
+    pick_meshes: Vec<PickMesh>,
+    selected_layer: Option<PickLayer>,
     eyebrow_ptn: i32,
     eyes_ptn: i32,
     eye_open: f32,
@@ -1108,6 +1169,8 @@ impl KoiRustsuApp {
             show_acc_main: true,
             show_acc_sub: true,
             acc_hidden: Vec::new(),
+            pick_meshes: Vec::new(),
+            selected_layer: None,
             gaze_mode: cfg.gaze_mode,
             head_dir_mode: cfg.head_dir_mode,
             pose_idx: cfg.pose_idx,
@@ -1912,6 +1975,7 @@ impl KoiRustsuApp {
                 self.card = c;
                 self.active_costume_path = None;
                 self.acc_hidden.clear();
+                self.selected_layer = None;
                 self.trigger_backend_extract();
             }
             Err(e) => {
@@ -2227,6 +2291,7 @@ impl KoiRustsuApp {
         let cidx = self.coord_idx;
         self.card.apply_coordinate(cidx, coord, selection);
         self.acc_hidden.clear();
+        self.selected_layer = None;
         if let Some(sel) = selection {
             for (slot, &apply) in sel.apply_clothes.iter().enumerate() {
                 if apply {
@@ -2623,9 +2688,220 @@ impl KoiRustsuApp {
                 pose.mouth_open,
             )
         };
+        self.pick_meshes.clear();
+        for sm in &submeshes {
+            if sm.kind == 5 || sm.indices.len() < 3 || sm.vertices.is_empty() {
+                continue;
+            }
+            let Some(layer) = PickLayer::classify(&sm.name) else {
+                continue;
+            };
+            let mut positions = Vec::with_capacity(sm.vertices.len());
+            let mut aabb_min = Vec3::splat(f32::MAX);
+            let mut aabb_max = Vec3::splat(f32::MIN);
+            for v in &sm.vertices {
+                let p = Vec3::from(v.position);
+                aabb_min = aabb_min.min(p);
+                aabb_max = aabb_max.max(p);
+                positions.push(p);
+            }
+            self.pick_meshes.push(PickMesh {
+                layer,
+                positions,
+                indices: sm.indices.clone(),
+                aabb_min,
+                aabb_max,
+            });
+        }
         submeshes.push(build_floor_disc());
         self.renderer.set_meshes(&submeshes);
         self.mesh_dirty = false;
+    }
+
+    fn pick_layer_label(&self, layer: &PickLayer) -> String {
+        match layer {
+            PickLayer::Accessory(slot) => {
+                let coord_idx = self.loaded_coord_idx;
+                let nm = self
+                    .item_catalog
+                    .as_ref()
+                    .map(|cat| cat.acc_name(&self.card, coord_idx, *slot))
+                    .unwrap_or_default();
+                if !nm.is_empty() && nm != "None" {
+                    format!("Accessory {:02}: {}", slot + 1, nm)
+                } else if let Some(ap) = self
+                    .card
+                    .coordinates
+                    .get(coord_idx)
+                    .and_then(|c| c.accessories.get(*slot))
+                {
+                    format!(
+                        "Accessory {:02}: [{}] ID {}",
+                        slot + 1,
+                        crate::card::accessory_type_name(ap.acc_type),
+                        ap.id
+                    )
+                } else {
+                    format!("Accessory {:02}", slot + 1)
+                }
+            }
+            PickLayer::Hair(i) => match i {
+                0 => "Hair: Back".to_string(),
+                1 => "Hair: Front".to_string(),
+                2 => "Hair: Side".to_string(),
+                _ => "Hair: Ext".to_string(),
+            },
+            PickLayer::Cloth(slot) => format!(
+                "Clothing: {}",
+                crate::card::CLOTH_SLOT_NAMES
+                    .get(*slot)
+                    .copied()
+                    .unwrap_or("Slot")
+            ),
+            PickLayer::Body => "Body".to_string(),
+            PickLayer::Face => "Face / Head".to_string(),
+            PickLayer::Other(n) => n.clone(),
+        }
+    }
+
+    fn pick_layer_at(&self, pos: egui::Pos2, rect: egui::Rect) -> Option<PickLayer> {
+        if rect.width() <= 1.0 || rect.height() <= 1.0 {
+            return None;
+        }
+        let nx = ((pos.x - rect.left()) / rect.width()) * 2.0 - 1.0;
+        let ny = 1.0 - ((pos.y - rect.top()) / rect.height()) * 2.0;
+        let aspect = rect.width() / rect.height();
+        let vp = self.camera.view_proj(aspect);
+        let inv = vp.inverse();
+        let eye = self.camera.eye_pos();
+        let p4 = inv * Vec4::new(nx, ny, 1.0, 1.0);
+        if p4.w.abs() < 1e-6 {
+            return None;
+        }
+        let far = p4.truncate() / p4.w;
+        let dir = (far - eye).normalize_or_zero();
+        if dir.length_squared() < 0.5 {
+            return None;
+        }
+        let inv_dir = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+        let mut best_t = f32::MAX;
+        let mut best_layer: Option<PickLayer> = None;
+        for pm in &self.pick_meshes {
+            if !ray_hits_aabb(eye, inv_dir, pm.aabb_min, pm.aabb_max) {
+                continue;
+            }
+            let idx = &pm.indices;
+            let mut i = 0;
+            while i + 2 < idx.len() {
+                let (i0, i1, i2) = (idx[i] as usize, idx[i + 1] as usize, idx[i + 2] as usize);
+                if let (Some(&a), Some(&b), Some(&c)) = (
+                    pm.positions.get(i0),
+                    pm.positions.get(i1),
+                    pm.positions.get(i2),
+                ) {
+                    if let Some(t) = ray_triangle_hit(eye, dir, a, b, c) {
+                        if t < best_t {
+                            best_t = t;
+                            best_layer = Some(pm.layer.clone());
+                        }
+                    }
+                }
+                i += 3;
+            }
+        }
+        best_layer
+    }
+
+    fn draw_selection_overlay(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(layer) = &self.selected_layer else {
+            return;
+        };
+        let painter = ui.painter_at(rect);
+        let mut min = Vec3::splat(f32::MAX);
+        let mut max = Vec3::splat(f32::MIN);
+        let mut found = false;
+        for pm in &self.pick_meshes {
+            if &pm.layer == layer {
+                min = min.min(pm.aabb_min);
+                max = max.max(pm.aabb_max);
+                found = true;
+            }
+        }
+        if found && rect.width() > 1.0 && rect.height() > 1.0 {
+            let aspect = rect.width() / rect.height();
+            let vp = self.camera.view_proj(aspect);
+            let corners = [
+                Vec3::new(min.x, min.y, min.z),
+                Vec3::new(max.x, min.y, min.z),
+                Vec3::new(min.x, max.y, min.z),
+                Vec3::new(max.x, max.y, min.z),
+                Vec3::new(min.x, min.y, max.z),
+                Vec3::new(max.x, min.y, max.z),
+                Vec3::new(min.x, max.y, max.z),
+                Vec3::new(max.x, max.y, max.z),
+            ];
+            let mut pts = [egui::Pos2::ZERO; 8];
+            let mut all_front = true;
+            for (i, c) in corners.iter().enumerate() {
+                let clip = vp * Vec4::new(c.x, c.y, c.z, 1.0);
+                if clip.w <= 0.001 {
+                    all_front = false;
+                    break;
+                }
+                let ndc = clip.truncate() / clip.w;
+                pts[i] = egui::pos2(
+                    rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
+                    rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
+                );
+            }
+            if all_front {
+                let edges = [
+                    (0usize, 1usize),
+                    (2, 3),
+                    (4, 5),
+                    (6, 7),
+                    (0, 2),
+                    (1, 3),
+                    (4, 6),
+                    (5, 7),
+                    (0, 4),
+                    (1, 5),
+                    (2, 6),
+                    (3, 7),
+                ];
+                let stroke = Stroke::new(1.6, Color32::from_rgb(80, 210, 255));
+                for (a, b) in edges {
+                    painter.line_segment([pts[a], pts[b]], stroke);
+                }
+                for p in &pts {
+                    painter.circle_filled(*p, 2.2, Color32::from_rgb(150, 235, 255));
+                }
+            }
+        }
+        let label = self.pick_layer_label(layer);
+        let text = format!("Selected: {label}  ·  click empty / Esc to clear");
+        let galley = painter.layout_no_wrap(
+            text,
+            egui::FontId::proportional(12.0),
+            Color32::from_rgb(155, 230, 255),
+        );
+        let pad = egui::vec2(8.0, 4.0);
+        let text_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 12.0, rect.top() + 12.0),
+            galley.size() + pad * 2.0,
+        );
+        painter.rect_filled(
+            text_rect,
+            CornerRadius::same(6),
+            Color32::from_rgba_unmultiplied(14, 22, 34, 220),
+        );
+        painter.rect_stroke(
+            text_rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, Color32::from_rgb(70, 150, 200)),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(text_rect.min + pad, galley, Color32::WHITE);
     }
 
     fn draw_top_bar(&mut self, ctx: &egui::Context) {
@@ -7649,14 +7925,20 @@ impl KoiRustsuApp {
                             .show(ui, |ui| {
                                 for (slot, name, parent_key) in &layer_rows {
                                     let slot = *slot;
+                                    let is_sel = self.selected_layer == Some(PickLayer::Accessory(slot));
                                     let mut vis = !self.acc_hidden.get(slot).copied().unwrap_or(false);
+                                    let row_text = if is_sel {
+                                        RichText::new(format!("{:02}  {}  ●", slot + 1, name))
+                                            .size(11.5)
+                                            .color(Color32::from_rgb(120, 220, 255))
+                                            .strong()
+                                    } else {
+                                        RichText::new(format!("{:02}  {}", slot + 1, name)).size(11.5)
+                                    };
                                     let resp = ui
-                                        .checkbox(
-                                            &mut vis,
-                                            RichText::new(format!("{:02}  {}", slot + 1, name)).size(11.5),
-                                        )
+                                        .checkbox(&mut vis, row_text)
                                         .on_hover_text(format!(
-                                            "Slot {}\nParent: {}\n右键 Solo / 显示全部",
+                                            "Slot {}\nParent: {}\n右键 选中 / Solo / 显示全部",
                                             slot + 1,
                                             parent_key
                                         ));
@@ -7668,6 +7950,10 @@ impl KoiRustsuApp {
                                         self.mesh_dirty = true;
                                     }
                                     resp.context_menu(|ui| {
+                                        if ui.button("在视口中选中 (Select)").clicked() {
+                                            self.selected_layer = Some(PickLayer::Accessory(slot));
+                                            ui.close_menu();
+                                        }
                                         if ui.button("仅显示此层 (Solo)").clicked() {
                                             let max_slot = layer_rows.iter().map(|(s2, _, _)| *s2).max().unwrap_or(0);
                                             self.acc_hidden = vec![false; max_slot + 1];
@@ -7689,11 +7975,19 @@ impl KoiRustsuApp {
                             });
                         if row_count > 4 {
                             ui.label(
-                                RichText::new(format!("{row_count} layers · click checkbox to show/hide"))
+                                RichText::new(format!("{row_count} layers · checkbox = show/hide · click object in viewport to select"))
                                     .size(9.5)
                                     .color(Color32::from_rgb(120, 130, 155)),
                             );
                         }
+                    }
+                    if let Some(sel) = self.selected_layer.clone() {
+                        let lbl = self.pick_layer_label(&sel);
+                        ui.label(
+                            RichText::new(format!("Selected: {lbl}"))
+                                .size(10.5)
+                                .color(Color32::from_rgb(120, 220, 255)),
+                        );
                     }
 
                     ui.separator();
@@ -8271,6 +8565,7 @@ impl KoiRustsuApp {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                self.draw_selection_overlay(ui, rect);
 
                 // Bottom-center floating Capture Pill (Shot + Rec) — drawn after GPU readback so it never appears in captures
                 {
@@ -8435,7 +8730,7 @@ impl KoiRustsuApp {
                 }
 
                 // Mouse orbit / pan / zoom interaction
-                let resp = ui.interact(rect, ui.id().with("viewport_drag"), egui::Sense::drag());
+                let resp = ui.interact(rect, ui.id().with("viewport_drag"), egui::Sense::click_and_drag());
                 if resp.dragged_by(egui::PointerButton::Primary) {
                     let d = resp.drag_delta();
                     self.camera.yaw += d.x * 0.008;
@@ -8468,6 +8763,24 @@ impl KoiRustsuApp {
                         if self.head_dir_mode == 1 || self.gaze_mode == 0 {
                             self.mesh_dirty = true;
                         }
+                    }
+                }
+                if resp.clicked() {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let hit = self.pick_layer_at(pos, rect);
+                        crate::logger::info(
+                            "pick",
+                            format!(
+                                "viewport click ({:.0},{:.0}) -> {:?} (pick_meshes={}, rect={:.0}x{:.0})",
+                                pos.x,
+                                pos.y,
+                                hit,
+                                self.pick_meshes.len(),
+                                rect.width(),
+                                rect.height()
+                            ),
+                        );
+                        self.selected_layer = hit;
                     }
                 }
 
@@ -9349,6 +9662,9 @@ impl eframe::App for KoiRustsuApp {
         } else if self.console_open && !wants_kb && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.console_open = false;
         }
+        if !wants_kb && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.selected_layer = None;
+        }
 
         self.poll_backend(ctx);
         self.poll_mod_download();
@@ -9570,6 +9886,59 @@ fn favorite_folder_label(key: &str) -> String {
         key.to_string()
     } else {
         format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    }
+}
+
+fn ray_hits_aabb(orig: Vec3, inv_dir: Vec3, min: Vec3, max: Vec3) -> bool {
+    let mut tmin = 0.0f32;
+    let mut tmax = f32::MAX;
+    for i in 0..3 {
+        let o = orig[i];
+        let d = inv_dir[i];
+        if !d.is_finite() {
+            if o < min[i] || o > max[i] {
+                return false;
+            }
+        } else {
+            let mut t1 = (min[i] - o) * d;
+            let mut t2 = (max[i] - o) * d;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn ray_triangle_hit(orig: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let pv = dir.cross(e2);
+    let det = e1.dot(pv);
+    if det.abs() < 1e-8 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let tv = orig - a;
+    let u = tv.dot(pv) * inv_det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let qv = tv.cross(e1);
+    let v = dir.dot(qv) * inv_det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(qv) * inv_det;
+    if t > 1e-4 {
+        Some(t)
+    } else {
+        None
     }
 }
 
