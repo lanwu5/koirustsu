@@ -68,6 +68,9 @@ pub(crate) struct AppConfig {
     pub ui_font_scale: f32,
     pub ui_text_color: [f32; 3],
     pub ui_panel_bg: [f32; 3],
+    pub ui_zoom: f32,
+    pub favorite_cards: Vec<String>,
+    pub favorite_folders: Vec<String>,
     pub reset_outfit_on_card_switch: bool,
     pub advanced_costumes: bool,
     pub advanced_filters: bool,
@@ -113,6 +116,9 @@ impl Default for AppConfig {
             ui_font_scale: 1.0,
             ui_text_color: [0.88, 0.90, 0.95],
             ui_panel_bg: [0.07, 0.082, 0.118],
+            ui_zoom: 1.0,
+            favorite_cards: Vec::new(),
+            favorite_folders: Vec::new(),
             reset_outfit_on_card_switch: true,
             advanced_costumes: false,
             advanced_filters: false,
@@ -552,6 +558,9 @@ struct BrowserState {
     sort_mode: CardSortMode,
     sort_desc: bool,
     sort_meta: HashMap<PathBuf, (i64, u64)>,
+    fav_cards: Vec<String>,
+    fav_folders: Vec<String>,
+    fav_tab: bool,
     scan_seq: u64,
     scanning: bool,
     scan_rx: Option<mpsc::Receiver<(u64, Vec<CardEntry>, Vec<String>)>>,
@@ -576,6 +585,9 @@ impl BrowserState {
             sort_mode: CardSortMode::Path,
             sort_desc: false,
             sort_meta: HashMap::new(),
+            fav_cards: Vec::new(),
+            fav_folders: Vec::new(),
+            fav_tab: false,
             scan_seq: 0,
             scanning: false,
             scan_rx: None,
@@ -746,6 +758,7 @@ pub struct KoiRustsuApp {
     ui_font_scale: f32,
     ui_text_color: [f32; 3],
     ui_panel_bg: [f32; 3],
+    ui_zoom: f32,
 }
 
 fn feather_icon<'a>(src: egui::ImageSource<'a>, size: f32, tint: Color32) -> egui::Image<'a> {
@@ -951,6 +964,8 @@ impl KoiRustsuApp {
         card_browser.show_card_meta_badges = cfg.show_card_meta_badges;
         card_browser.sort_mode = CardSortMode::from_key(&cfg.card_sort_mode);
         card_browser.sort_desc = cfg.card_sort_desc;
+        card_browser.fav_cards = cfg.favorite_cards.clone();
+        card_browser.fav_folders = cfg.favorite_folders.clone();
         let mut app = Self {
             renderer,
             camera: CameraState {
@@ -998,6 +1013,8 @@ impl KoiRustsuApp {
                 let mut cb = BrowserState::new(coord_folders);
                 cb.sort_mode = CardSortMode::from_key(&cfg.card_sort_mode);
                 cb.sort_desc = cfg.card_sort_desc;
+                cb.fav_cards = cfg.favorite_cards.clone();
+                cb.fav_folders = cfg.favorite_folders.clone();
                 cb
             },
             all_known_tags,
@@ -1026,6 +1043,7 @@ impl KoiRustsuApp {
             ui_font_scale: cfg.ui_font_scale.clamp(0.7, 1.8),
             ui_text_color: cfg.ui_text_color,
             ui_panel_bg: cfg.ui_panel_bg,
+            ui_zoom: cfg.ui_zoom.clamp(0.5, 2.5),
             show_acc_main: true,
             show_acc_sub: true,
             gaze_mode: cfg.gaze_mode,
@@ -1142,6 +1160,9 @@ impl KoiRustsuApp {
             ui_font_scale: self.ui_font_scale,
             ui_text_color: self.ui_text_color,
             ui_panel_bg: self.ui_panel_bg,
+            ui_zoom: self.ui_zoom,
+            favorite_cards: self.card_browser.fav_cards.clone(),
+            favorite_folders: self.card_browser.fav_folders.clone(),
             reset_outfit_on_card_switch: self.reset_outfit_on_card_switch,
             advanced_costumes: self.advanced_costumes,
             advanced_filters: self.advanced_filters,
@@ -1190,6 +1211,9 @@ impl KoiRustsuApp {
         self.ui_font_scale = cfg.ui_font_scale.clamp(0.7, 1.8);
         self.ui_text_color = cfg.ui_text_color;
         self.ui_panel_bg = cfg.ui_panel_bg;
+        self.ui_zoom = cfg.ui_zoom.clamp(0.5, 2.5);
+        self.card_browser.fav_cards = cfg.favorite_cards.clone();
+        self.card_browser.fav_folders = cfg.favorite_folders.clone();
         self.reset_outfit_on_card_switch = cfg.reset_outfit_on_card_switch;
         self.advanced_costumes = cfg.advanced_costumes;
         self.advanced_filters = cfg.advanced_filters;
@@ -1462,28 +1486,34 @@ impl KoiRustsuApp {
         static FONTS_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !FONTS_DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
             let mut fonts = egui::FontDefinitions::default();
+            // Chinese-capable fonts first (msyh = Microsoft YaHei covers simplified Chinese; Japanese fonts lack some GB glyphs).
+            let mut cjk_loaded = 0usize;
             for cjk_path in [
-                r"C:\Windows\Fonts\YuGothR.ttc",
-                r"C:\Windows\Fonts\msgothic.ttc",
-                r"C:\Windows\Fonts\meiryo.ttc",
                 r"C:\Windows\Fonts\msyh.ttc",
+                r"C:\Windows\Fonts\msyhbd.ttc",
+                r"C:\Windows\Fonts\simsun.ttc",
+                r"C:\Windows\Fonts\msjh.ttc",
+                r"C:\Windows\Fonts\YuGothR.ttc",
+                r"C:\Windows\Fonts\meiryo.ttc",
+                r"C:\Windows\Fonts\msgothic.ttc",
             ] {
                 if let Ok(bytes) = std::fs::read(cjk_path) {
+                    let key = format!("cjk_fallback_{cjk_loaded}");
+                    cjk_loaded += 1;
                     fonts.font_data.insert(
-                        "cjk_fallback".to_owned(),
+                        key.clone(),
                         std::sync::Arc::new(egui::FontData::from_owned(bytes)),
                     );
                     fonts
                         .families
                         .entry(egui::FontFamily::Proportional)
                         .or_default()
-                        .push("cjk_fallback".to_owned());
+                        .push(key.clone());
                     fonts
                         .families
                         .entry(egui::FontFamily::Monospace)
                         .or_default()
-                        .push("cjk_fallback".to_owned());
-                    break;
+                        .push(key);
                 }
             }
             ctx.set_fonts(fonts);
@@ -1683,6 +1713,22 @@ impl KoiRustsuApp {
     fn poll_browser_scans(&mut self, ctx: &egui::Context) {
         Self::poll_one_browser_scan(&mut self.card_browser, &mut self.all_known_tags, ctx);
         Self::poll_one_browser_scan(&mut self.costume_browser, &mut self.all_known_tags, ctx);
+    }
+
+    fn toggle_fav_card(&mut self, card_path: PathBuf) {
+        let key = card_path.to_string_lossy().into_owned();
+        let is_fav = self.card_browser.fav_cards.iter().any(|x| x == &key)
+            || self.costume_browser.fav_cards.iter().any(|x| x == &key);
+        for favs in [
+            &mut self.card_browser.fav_cards,
+            &mut self.costume_browser.fav_cards,
+        ] {
+            if is_fav {
+                favs.retain(|x| x != &key);
+            } else if !favs.iter().any(|x| x == &key) {
+                favs.push(key.clone());
+            }
+        }
     }
 
     fn set_card_alias(&mut self, card_path: &Path, alias: &str) {
@@ -2758,6 +2804,7 @@ impl KoiRustsuApp {
                             }
                             b.current_subpath.clear();
                             b.folder_filters.clear();
+                            b.fav_tab = false;
                             need_scan = true;
                         }
                     }
@@ -2800,12 +2847,89 @@ impl KoiRustsuApp {
                     b.selected_folder = idx;
                     b.current_subpath.clear();
                     b.folder_filters.clear();
+                    b.fav_tab = false;
                     need_scan = true;
                 }
+                ui.separator();
+                let fav_sel = b.fav_tab;
+                if ui.selectable_label(fav_sel, "★ Favorites").clicked() {
+                    b.fav_tab = true;
+                }
             });
+
+            // Folder tree built from the scanned entries' relative folders
+            let tree_rows = build_folder_tree_rows(&b.entries);
+            if !tree_rows.is_empty() {
+                let tree_id = match kind {
+                    CatalogKind::Cards => "cards_folder_tree",
+                    CatalogKind::Coordinates => "coords_folder_tree",
+                };
+                egui::CollapsingHeader::new(RichText::new(format!("Folders ({})", tree_rows.len())).size(12.0))
+                    .id_salt(tree_id)
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        let mut jump: Option<String> = None;
+                        egui::ScrollArea::vertical()
+                            .id_salt((tree_id, "scroll"))
+                            .max_height(150.0)
+                            .show(ui, |ui| {
+                                if ui.selectable_label(b.current_subpath.is_empty(), "(root)").clicked() {
+                                    jump = Some(String::new());
+                                }
+                                for (depth, name, path) in &tree_rows {
+                                    let label = format!("{}{}", "    ".repeat(*depth), name);
+                                    let sel = !b.current_subpath.is_empty() && &b.current_subpath == path;
+                                    if ui.selectable_label(sel, label).clicked() {
+                                        jump = Some(path.clone());
+                                    }
+                                }
+                            });
+                        if let Some(p) = jump {
+                            b.current_subpath = p;
+                            b.search.clear();
+                            b.folder_filters.clear();
+                            b.fav_tab = false;
+                        }
+                        // Favorite current folder toggle
+                        let cur_key = b
+                            .folders
+                            .get(b.selected_folder)
+                            .map(|(_, d)| {
+                                if b.current_subpath.is_empty() {
+                                    d.to_string_lossy().into_owned()
+                                } else {
+                                    d.join(b.current_subpath.replace('/', "\\")).to_string_lossy().into_owned()
+                                }
+                            })
+                            .unwrap_or_default();
+                        if !cur_key.is_empty() {
+                            let is_fav = b.fav_folders.iter().any(|x| x == &cur_key);
+                            let btn_lbl = if is_fav { "★ Unfavorite folder" } else { "☆ Favorite folder" };
+                            if ui.small_button(btn_lbl).clicked() {
+                                if is_fav {
+                                    b.fav_folders.retain(|x| x != &cur_key);
+                                } else {
+                                    b.fav_folders.push(cur_key);
+                                }
+                            }
+                        }
+                    });
+            }
+        }
+        // Mirror favorites between card/costume browsers so both share one list
+        if kind == CatalogKind::Cards {
+            let f = self.card_browser.fav_folders.clone();
+            self.costume_browser.fav_folders = f;
+        } else {
+            let f = self.costume_browser.fav_folders.clone();
+            self.card_browser.fav_folders = f;
         }
         if need_scan {
             self.scan_browser(kind);
+        }
+        if self.browser_mut(kind).fav_tab {
+            self.draw_favorites_tab(kind, ui);
+            return;
         }
 
         let active_path_snap = match kind {
@@ -2816,12 +2940,17 @@ impl KoiRustsuApp {
         let advanced_filters_on = self.advanced_filters;
         let known_tags_snap = self.all_known_tags.clone();
         let card_db_snap = self.card_db.clone();
+        let fav_cards_snap: Vec<String> = match kind {
+            CatalogKind::Cards => self.card_browser.fav_cards.clone(),
+            CatalogKind::Coordinates => self.costume_browser.fav_cards.clone(),
+        };
 
         enum PendingAction {
             Primary(PathBuf),
             ApplyFullCostume(PathBuf),
             ApplyAdvancedCostume(PathBuf),
             ApplyCustomFromCard(PathBuf, CustomApplyPart),
+            ToggleFavCard(PathBuf),
             EnterFolder(String),
             FilterFolder(String, FilterState),
             OpenTagEditor(PathBuf, String, String, String),
@@ -3707,6 +3836,13 @@ impl KoiRustsuApp {
                                             if !a_clone.is_empty() {
                                                 ui.label(RichText::new(format!("Original: {n_clone}")).size(10.5).color(Color32::from_rgb(155, 165, 190)));
                                             }
+                                            let p_key = p_clone.to_string_lossy().into_owned();
+                                            let card_is_fav = fav_cards_snap.iter().any(|x| x == &p_key);
+                                            let fav_lbl = if card_is_fav { "★ Remove from Favorites" } else { "☆ Add to Favorites" };
+                                            if ui.button(fav_lbl).clicked() {
+                                                action = Some(PendingAction::ToggleFavCard(p_clone.clone()));
+                                                ui.close_menu();
+                                            }
                                             ui.separator();
                                             match kind {
                                                 CatalogKind::Cards => {
@@ -3930,6 +4066,7 @@ impl KoiRustsuApp {
                 PendingAction::ApplyFullCostume(p) => self.apply_costume_from_path(&p, None),
                 PendingAction::ApplyAdvancedCostume(p) => self.open_advanced_costume_modal(&p),
                 PendingAction::ApplyCustomFromCard(p, mask) => self.apply_custom_from_card(&p, mask),
+                PendingAction::ToggleFavCard(p) => self.toggle_fav_card(p),
                 PendingAction::EnterFolder(rel) => {
                     let b = self.browser_mut(kind);
                     b.current_subpath = rel;
@@ -3965,6 +4102,187 @@ impl KoiRustsuApp {
                     let _ = p;
                 }
             }
+        }
+    }
+
+    fn draw_favorites_tab(&mut self, kind: CatalogKind, ui: &mut egui::Ui) {
+        enum FavAction {
+            OpenFolder(String),
+            RemoveFolder(String),
+            OpenCard(PathBuf),
+            RemoveCard(String),
+        }
+        let mut act: Option<FavAction> = None;
+        ui.add_space(4.0);
+        {
+            let b = self.browser_mut(kind);
+            ui.label(
+                RichText::new(format!("★ Favorite Folders ({})", b.fav_folders.len()))
+                    .strong()
+                    .size(12.5)
+                    .color(Color32::from_rgb(255, 216, 138)),
+            );
+            if b.fav_folders.is_empty() {
+                ui.label(
+                    RichText::new("No favorite folders yet. Expand Folders above, pick a folder, then click ☆ Favorite folder.")
+                        .size(11.0)
+                        .color(Color32::from_rgb(150, 160, 185)),
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("fav_folders_scroll")
+                    .max_height(170.0)
+                    .show(ui, |ui| {
+                        for key in b.fav_folders.clone() {
+                            ui.horizontal(|ui| {
+                                let short = favorite_folder_label(&key);
+                                if ui
+                                    .selectable_label(false, RichText::new(short).size(11.5))
+                                    .on_hover_text(&key)
+                                    .clicked()
+                                {
+                                    act = Some(FavAction::OpenFolder(key.clone()));
+                                }
+                                if ui
+                                    .small_button("✖")
+                                    .on_hover_text("Remove favorite folder")
+                                    .clicked()
+                                {
+                                    act = Some(FavAction::RemoveFolder(key.clone()));
+                                }
+                            });
+                        }
+                    });
+            }
+            ui.separator();
+            ui.label(
+                RichText::new(format!(
+                    "★ Favorite {} ({})",
+                    if kind == CatalogKind::Cards { "Characters" } else { "Costumes" },
+                    b.fav_cards.len()
+                ))
+                .strong()
+                .size(12.5)
+                .color(Color32::from_rgb(255, 216, 138)),
+            );
+            if b.fav_cards.is_empty() {
+                ui.label(
+                    RichText::new("No favorite cards yet. Right-click any card and choose ☆ Add to Favorites.")
+                        .size(11.0)
+                        .color(Color32::from_rgb(150, 160, 185)),
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("fav_cards_scroll")
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for key in b.fav_cards.clone() {
+                            let p = PathBuf::from(&key);
+                            let exists = p.exists();
+                            let name = p
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| key.clone());
+                            let folder = p
+                                .parent()
+                                .and_then(|d| d.file_name())
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                let label = if folder.is_empty() {
+                                    name.clone()
+                                } else {
+                                    format!("{name}  [{folder}]")
+                                };
+                                let label = if exists { label } else { format!("(missing) {label}") };
+                                if ui
+                                    .selectable_label(false, RichText::new(label).size(11.5))
+                                    .on_hover_text(&key)
+                                    .clicked()
+                                {
+                                    act = Some(FavAction::OpenCard(p.clone()));
+                                }
+                                if ui
+                                    .small_button("✖")
+                                    .on_hover_text("Remove from favorites")
+                                    .clicked()
+                                {
+                                    act = Some(FavAction::RemoveCard(key.clone()));
+                                }
+                            });
+                        }
+                    });
+            }
+        }
+        match act {
+            Some(FavAction::OpenFolder(key)) => {
+                let mut need_scan = false;
+                {
+                    let b = self.browser_mut(kind);
+                    let mut target: Option<(usize, String)> = None;
+                    let mut best_len = 0usize;
+                    for (idx, (_, dir)) in b.folders.iter().enumerate() {
+                        let dir_s = dir.to_string_lossy().into_owned();
+                        if key == dir_s {
+                            if dir_s.len() >= best_len {
+                                best_len = dir_s.len();
+                                target = Some((idx, String::new()));
+                            }
+                        } else {
+                            let mut prefix = dir_s.clone();
+                            if !prefix.ends_with('\\') && !prefix.ends_with('/') {
+                                prefix.push('\\');
+                            }
+                            if let Some(rest) = key.strip_prefix(&prefix) {
+                                if prefix.len() >= best_len {
+                                    best_len = prefix.len();
+                                    target = Some((idx, rest.replace('\\', "/")));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((idx, sub)) = target {
+                        b.selected_folder = idx;
+                        b.current_subpath = sub;
+                        b.search.clear();
+                        b.tag_filters.clear();
+                        b.folder_filters.clear();
+                        b.adv_filter.clear();
+                        b.fav_tab = false;
+                        need_scan = true;
+                    }
+                }
+                if need_scan {
+                    self.scan_browser(kind);
+                }
+            }
+            Some(FavAction::RemoveFolder(key)) => {
+                for favs in [
+                    &mut self.card_browser.fav_folders,
+                    &mut self.costume_browser.fav_folders,
+                ] {
+                    favs.retain(|x| x != &key);
+                }
+            }
+            Some(FavAction::OpenCard(p)) => match kind {
+                CatalogKind::Cards => self.load_card_from_path(&p),
+                CatalogKind::Coordinates => {
+                    if self.advanced_costumes {
+                        self.open_advanced_costume_modal(&p);
+                    } else {
+                        self.apply_costume_from_path(&p, None);
+                    }
+                }
+            },
+            Some(FavAction::RemoveCard(key)) => {
+                for favs in [
+                    &mut self.card_browser.fav_cards,
+                    &mut self.costume_browser.fav_cards,
+                ] {
+                    favs.retain(|x| x != &key);
+                }
+            }
+            None => {}
         }
     }
 
@@ -7826,7 +8144,7 @@ impl KoiRustsuApp {
                     }
                 }
                 if resp.hovered() {
-                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                    let scroll = ui.input(|i| if i.modifiers.ctrl { 0.0 } else { i.smooth_scroll_delta.y });
                     if scroll.abs() > 0.1 {
                         self.camera.distance = (self.camera.distance * (1.0 - scroll * 0.0015)).clamp(0.06, 8.0);
                         self.active_cam_preset = None;
@@ -8690,6 +9008,13 @@ fn cover_uv(viewport: Vec2, tex_size: Vec2) -> egui::Rect {
 impl eframe::App for KoiRustsuApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         Self::apply_modern_theme(ctx, self.ui_font_scale.clamp(0.7, 1.8), self.ui_text_color, self.ui_panel_bg);
+        if !ctx.wants_keyboard_input() {
+            let zd = ctx.input(|i| i.zoom_delta());
+            if (zd - 1.0).abs() > 0.0001 {
+                self.ui_zoom = (self.ui_zoom * zd).clamp(0.5, 2.5);
+            }
+        }
+        ctx.set_zoom_factor(self.ui_zoom.clamp(0.5, 2.5));
         let wants_kb = ctx.wants_keyboard_input();
         let toggle_console = ctx.input_mut(|i| {
             let pressed_tick = i.key_pressed(egui::Key::Backtick);
@@ -8787,6 +9112,39 @@ impl eframe::App for KoiRustsuApp {
         if cur != self.last_saved_config || !self.config_path.exists() {
             let _ = cur.save_atomic(&self.config_path);
         }
+    }
+}
+
+fn build_folder_tree_rows(entries: &[CardEntry]) -> Vec<(usize, String, String)> {
+    let mut set: BTreeSet<String> = BTreeSet::new();
+    for e in entries {
+        if e.rel_dir.is_empty() {
+            continue;
+        }
+        let mut acc = String::new();
+        for seg in e.rel_dir.split('/').filter(|x| !x.is_empty()) {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(seg);
+            set.insert(acc.clone());
+        }
+    }
+    set.into_iter()
+        .map(|path| {
+            let depth = path.matches('/').count();
+            let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_string();
+            (depth, name, path)
+        })
+        .collect()
+}
+
+fn favorite_folder_label(key: &str) -> String {
+    let parts: Vec<&str> = key.split(['\\', '/']).filter(|x| !x.is_empty()).collect();
+    if parts.len() <= 2 {
+        key.to_string()
+    } else {
+        format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
     }
 }
 
