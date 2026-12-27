@@ -448,6 +448,110 @@ fn decompose_trs_safe(m: Mat4) -> (Vec3, Quat, Vec3) {
     (Vec3::new(sx_abs, sy, sz), q, p)
 }
 
+/// Rest-pose world matrix per bone name from a BoneDef hierarchy (root at identity).
+fn build_rest_world_map(bones: &[BoneDef]) -> HashMap<String, Mat4> {
+    let n = bones.len();
+    let mut world = vec![Mat4::IDENTITY; n];
+    let mut out: HashMap<String, Mat4> = HashMap::with_capacity(n);
+    for (i, b) in bones.iter().enumerate() {
+        let r = Quat::from_xyzw(b.rot[0], b.rot[1], b.rot[2], b.rot[3]).normalize();
+        let local = Mat4::from_scale_rotation_translation(Vec3::from(b.scale), r, Vec3::from(b.pos));
+        world[i] = if b.parent >= 0 && (b.parent as usize) < i {
+            world[b.parent as usize] * local
+        } else {
+            local
+        };
+        out.entry(b.name.clone()).or_insert(world[i]);
+    }
+    out
+}
+
+/// Build bindposes (inverse rest world) for mesh bone names from a rest world map.
+fn derive_bindposes_from_rest_map(mesh: &LoadedMesh, rest: &HashMap<String, Mat4>) -> LoadedMesh {
+    let mut out = mesh.clone();
+    out.bindposes = mesh
+        .meta
+        .bone_names
+        .iter()
+        .map(|bn| {
+            rest.get(bn)
+                .map(|m| {
+                    let inv = m.inverse();
+                    if inv.is_finite() { inv } else { Mat4::IDENTITY }
+                })
+                .unwrap_or(Mat4::IDENTITY)
+        })
+        .collect();
+    out
+}
+
+/// Derive inverse-bind matrices from the accessory part's rest-pose bone hierarchy when the mesh
+/// ships without bindposes (Unity m_BindPose empty). Without this the mesh is treated as unskinned
+/// and rendered in T-pose at the attach point.
+fn derive_bindposes_from_part_bones(mesh: &LoadedMesh, bones: &[BoneDef]) -> LoadedMesh {
+    let n = bones.len();
+    let mut world = vec![Mat4::IDENTITY; n];
+    let mut idx: HashMap<&str, usize> = HashMap::with_capacity(n);
+    for (i, b) in bones.iter().enumerate() {
+        idx.entry(b.name.as_str()).or_insert(i);
+        let r = Quat::from_xyzw(b.rot[0], b.rot[1], b.rot[2], b.rot[3]).normalize();
+        let local = Mat4::from_scale_rotation_translation(Vec3::from(b.scale), r, Vec3::from(b.pos));
+        world[i] = if b.parent >= 0 && (b.parent as usize) < i {
+            world[b.parent as usize] * local
+        } else {
+            local
+        };
+    }
+    let mut out = mesh.clone();
+    out.bindposes = mesh
+        .meta
+        .bone_names
+        .iter()
+        .map(|bn| {
+            idx.get(bn.as_str())
+                .map(|&i| {
+                    let inv = world[i].inverse();
+                    if inv.is_finite() { inv } else { Mat4::IDENTITY }
+                })
+                .unwrap_or(Mat4::IDENTITY)
+        })
+        .collect();
+    out
+}
+
+/// Map Koikatsu accessory parent keys (a_n_*) to real skeleton bones when the key is not in world_map.
+fn resolve_acc_parent_mat(parent_key: &str, world_map: &HashMap<String, Mat4>) -> Option<Mat4> {
+    if let Some(m) = world_map.get(parent_key) {
+        return Some(*m);
+    }
+    let k = parent_key.to_ascii_lowercase();
+    let cands: &[&str] = match k.as_str() {
+        "a_n_headside" | "a_n_headtop" | "a_n_head" | "a_n_face" => &["cf_j_head"],
+        "a_n_neck" => &["cf_j_neck", "cf_j_head"],
+        "a_n_chest" | "a_n_torso" | "a_n_upper_body" | "a_n_back" | "a_n_back2" => {
+            &["cf_j_spine02", "cf_j_spine03", "cf_j_spine01"]
+        }
+        "a_n_waist" | "a_n_hip" | "a_n_hips" => &["cf_j_waist01", "cf_j_waist02"],
+        "a_n_nip_l" => &["cf_j_bust01_L", "cf_j_bust02_L", "cf_j_bust03_L"],
+        "a_n_nip_r" => &["cf_j_bust01_R", "cf_j_bust02_R", "cf_j_bust03_R"],
+        _ => &[],
+    };
+    for c in cands {
+        if let Some(m) = world_map.get(*c) {
+            return Some(*m);
+        }
+    }
+    if let Some(rest) = k.strip_prefix("a_n_") {
+        for pref in ["cf_j_", "cf_s_"] {
+            let name = format!("{pref}{rest}");
+            if let Some(m) = world_map.get(&name) {
+                return Some(*m);
+            }
+        }
+    }
+    None
+}
+
 /// Resolve a sensible world matrix for mesh bones that are not present in the character skeleton
 /// (e.g. UncensorSelector body bones such as cf_J_Vagina_* or toe helper bones). Without this the
 /// vertices stay at the bind-pose origin and stretch into long triangles.
@@ -3131,6 +3235,8 @@ impl RigAssets {
         };
 
         if std::env::var_os("KOIRUSTSU_SKIN_DIAG").is_some() {
+            static SKIN_DIAG_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let diag_id = SKIN_DIAG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut missing: Vec<String> = Vec::new();
             if has_skin {
                 for (i, bname) in mesh.meta.bone_names.iter().enumerate() {
@@ -3172,8 +3278,8 @@ impl RigAssets {
                 }
             }
             eprintln!(
-                "[skin-diag] mesh={} / {} verts={} bones={} missing_bones={:?} fallback_verts={} oob_weights={} has_skin={}",
-                mesh.meta.name, mesh.meta.mesh_name, mesh.vertices.len(), mesh.meta.bone_names.len(), missing, fb_verts, oob_verts, has_skin
+                "[skin-diag] id={} mesh={} / {} verts={} bones={} bindposes={} missing_bones={:?} fallback_verts={} oob_weights={} has_skin={}",
+                diag_id, mesh.meta.name, mesh.meta.mesh_name, mesh.vertices.len(), mesh.meta.bone_names.len(), mesh.bindposes.len(), missing, fb_verts, oob_verts, has_skin
             );
             if has_skin && !mesh.vertices.is_empty() {
                 let bm_len = bone_mats.len();
@@ -3224,8 +3330,8 @@ impl RigAssets {
                     }
                 }
                 eprintln!(
-                    "[skin-diag2] mesh={} ymin={:.3} ymax={:.3} xzmax={:.3} lowv_bind=({:.3},{:.3},{:.3}) lowv_bones=[{}] local_pos=({:.3},{:.3},{:.3})",
-                    mesh.meta.mesh_name, ymin, ymax, xzmax, sv.pos.x, sv.pos.y, sv.pos.z, wb.join(","), mesh.meta.local_pos[0], mesh.meta.local_pos[1], mesh.meta.local_pos[2]
+                    "[skin-diag2] id={} mesh={} ymin={:.3} ymax={:.3} xzmax={:.3} lowv_bind=({:.3},{:.3},{:.3}) lowv_bones=[{}] local_pos=({:.3},{:.3},{:.3})",
+                    diag_id, mesh.meta.mesh_name, ymin, ymax, xzmax, sv.pos.x, sv.pos.y, sv.pos.z, wb.join(","), mesh.meta.local_pos[0], mesh.meta.local_pos[1], mesh.meta.local_pos[2]
                 );
             }
         }
@@ -5352,10 +5458,8 @@ impl RigAssets {
                     continue;
                 }
                 if let Some(part) = self.parts.get(&format!("acc_{slot}")) {
-                    let parent_mat = world_map
-                        .get(&ap.parent_key)
-                        .or_else(|| world_map.get("cf_j_head"))
-                        .copied()
+                    let parent_mat = resolve_acc_parent_mat(&ap.parent_key, &world_map)
+                        .or_else(|| world_map.get("cf_j_head").copied())
                         .unwrap_or(head_mat);
                     let move_trs = (
                         Vec3::from(ap.add_move[0]) * 0.01,
@@ -5409,6 +5513,21 @@ impl RigAssets {
                         if is_me_hidden(2, slot as i32, &m.meta.name) {
                             continue;
                         }
+                        let derived_acc_mesh;
+                        let mut acc_world_map_only = false;
+                        let m: &LoadedMesh = if !m.meta.bone_names.is_empty() && m.bindposes.is_empty() {
+                            let rest = build_rest_world_map(&self.base.body_bones);
+                            let dm = derive_bindposes_from_rest_map(m, &rest);
+                            if dm.bindposes.iter().any(|bp| *bp != Mat4::IDENTITY) {
+                                derived_acc_mesh = dm;
+                                acc_world_map_only = true;
+                            } else {
+                                derived_acc_mesh = derive_bindposes_from_part_bones(m, &part.bones);
+                            }
+                            &derived_acc_mesh
+                        } else {
+                            m
+                        };
                         let mesh_fallback = m
                             .meta
                             .node_idx
@@ -5416,10 +5535,18 @@ impl RigAssets {
                             .or_else(|| part_world.get(&m.meta.name).copied())
                             .or_else(|| part_world.get(&m.meta.parent_bone).copied())
                             .unwrap_or(attach);
+                        let world_hits = m.meta.bone_names.iter().filter(|n| world_map.contains_key(*n)).count();
+                        let acc_pv: Option<&[Mat4]> = if acc_world_map_only
+                            || (!m.meta.bone_names.is_empty() && world_hits * 2 >= m.meta.bone_names.len())
+                        {
+                            None
+                        } else {
+                            Some(&part_world_vec)
+                        };
                         let (verts, idxs) = Self::skin_mesh_with_vec(
                             m,
                             &part_world,
-                            Some(&part_world_vec),
+                            acc_pv,
                             mesh_fallback,
                             &[],
                         );
