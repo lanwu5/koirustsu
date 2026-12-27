@@ -655,6 +655,53 @@ impl BrowserState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GizmoMode {
+    Translate,
+    Rotate,
+    Scale,
+}
+
+impl GizmoMode {
+    fn label(self) -> &'static str {
+        match self {
+            GizmoMode::Translate => "Move",
+            GizmoMode::Rotate => "Rotate",
+            GizmoMode::Scale => "Scale",
+        }
+    }
+    fn key_hint(self) -> &'static str {
+        match self {
+            GizmoMode::Translate => "W",
+            GizmoMode::Rotate => "E",
+            GizmoMode::Scale => "R",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GizmoDrag {
+    axis: usize,
+    mode: GizmoMode,
+    start_pointer: egui::Pos2,
+    center_screen: egui::Pos2,
+    axis_screen_dir: egui::Vec2,
+    px_per_meter: f32,
+    handle_px: f32,
+    start_pos: [f32; 3],
+    start_rot: [f32; 3],
+    start_scale: [f32; 3],
+}
+
+struct GizmoGeometry {
+    center_screen: egui::Pos2,
+    axis_tips: [egui::Pos2; 3],
+    axis_dirs: [egui::Vec2; 3],
+    ring_points: [Vec<egui::Pos2>; 3],
+    px_per_meter: f32,
+    handle_px: f32,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum PickLayer {
     Accessory(usize),
@@ -794,6 +841,10 @@ pub struct KoiRustsuApp {
     acc_hidden: Vec<bool>, // per accessory slot: true = hidden
     pick_meshes: Vec<PickMesh>,
     selected_layer: Option<PickLayer>,
+    gizmo_mode: GizmoMode,
+    gizmo_drag: Option<GizmoDrag>,
+    gizmo_hover_axis: Option<usize>,
+    gizmo_click_suppress: bool,
     eyebrow_ptn: i32,
     eyes_ptn: i32,
     eye_open: f32,
@@ -1179,6 +1230,10 @@ impl KoiRustsuApp {
             acc_hidden: Vec::new(),
             pick_meshes: Vec::new(),
             selected_layer: None,
+            gizmo_mode: GizmoMode::Translate,
+            gizmo_drag: None,
+            gizmo_hover_axis: None,
+            gizmo_click_suppress: false,
             gaze_mode: cfg.gaze_mode,
             head_dir_mode: cfg.head_dir_mode,
             pose_idx: cfg.pose_idx,
@@ -1984,6 +2039,7 @@ impl KoiRustsuApp {
                 self.active_costume_path = None;
                 self.acc_hidden.clear();
                 self.selected_layer = None;
+                self.gizmo_drag = None;
                 self.trigger_backend_extract();
             }
             Err(e) => {
@@ -2300,6 +2356,7 @@ impl KoiRustsuApp {
         self.card.apply_coordinate(cidx, coord, selection);
         self.acc_hidden.clear();
         self.selected_layer = None;
+        self.gizmo_drag = None;
         if let Some(sel) = selection {
             for (slot, &apply) in sel.apply_clothes.iter().enumerate() {
                 if apply {
@@ -2978,18 +3035,23 @@ impl KoiRustsuApp {
                 }
             }
             if !segments.is_empty() {
-                let glow = Stroke::new(4.2, Color32::from_rgba_unmultiplied(40, 160, 230, 120));
+                let glow = Stroke::new(2.4, Color32::from_rgba_unmultiplied(40, 160, 230, 70));
                 for (a, b) in &segments {
                     painter.line_segment([*a, *b], glow);
                 }
-                let core = Stroke::new(1.8, Color32::from_rgb(125, 235, 255));
+                let core = Stroke::new(1.0, Color32::from_rgb(135, 232, 255));
                 for (a, b) in &segments {
                     painter.line_segment([*a, *b], core);
                 }
             }
         }
         let label = self.pick_layer_label(layer);
-        let text = format!("Selected: {label}  ·  click empty / Esc to clear");
+        let mode_hint = if matches!(layer, PickLayer::Accessory(_)) {
+            format!("  ·  {} [{}]", self.gizmo_mode.label(), self.gizmo_mode.key_hint())
+        } else {
+            String::new()
+        };
+        let text = format!("Selected: {label}{mode_hint}  ·  click empty / Esc to clear");
         let galley = painter.layout_no_wrap(
             text,
             egui::FontId::proportional(12.0),
@@ -3012,6 +3074,299 @@ impl KoiRustsuApp {
             egui::StrokeKind::Inside,
         );
         painter.galley(text_rect.min + pad, galley, Color32::WHITE);
+    }
+
+    fn gizmo_geometry(&self, rect: egui::Rect) -> Option<GizmoGeometry> {
+        let Some(layer) = self.selected_layer.clone() else {
+            return None;
+        };
+        if !matches!(layer, PickLayer::Accessory(_)) {
+            return None;
+        }
+        if rect.width() <= 1.0 || rect.height() <= 1.0 {
+            return None;
+        }
+        let mut xs: Vec<f32> = Vec::new();
+        let mut ys: Vec<f32> = Vec::new();
+        let mut zs: Vec<f32> = Vec::new();
+        for pm in &self.pick_meshes {
+            if pm.layer == layer {
+                for p in &pm.positions {
+                    xs.push(p.x);
+                    ys.push(p.y);
+                    zs.push(p.z);
+                }
+            }
+        }
+        if xs.is_empty() {
+            return None;
+        }
+        let med = |v: &mut Vec<f32>| -> f32 {
+            let mid = v.len() / 2;
+            v.select_nth_unstable_by(mid, |a, b| {
+                a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            v[mid]
+        };
+        let center = Vec3::new(med(&mut xs), med(&mut ys), med(&mut zs));
+        let aspect = rect.width() / rect.height();
+        let vp = self.camera.view_proj(aspect);
+        let project = |p: Vec3| -> Option<egui::Pos2> {
+            let clip = vp * Vec4::new(p.x, p.y, p.z, 1.0);
+            if clip.w <= 0.001 {
+                return None;
+            }
+            let ndc = clip.truncate() / clip.w;
+            Some(egui::pos2(
+                rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
+                rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
+            ))
+        };
+        let center_screen = project(center)?;
+        let p_ref = project(center + Vec3::new(0.0, 0.5, 0.0))?;
+        let px_per_meter = ((p_ref - center_screen).length() / 0.5).clamp(1.0, 1.0e5);
+        let handle_px = (rect.height() * 0.12).clamp(55.0, 100.0);
+        let world_len = handle_px / px_per_meter;
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let mut axis_tips = [center_screen; 3];
+        let mut axis_dirs = [egui::Vec2::X; 3];
+        for (i, ax) in axes.iter().enumerate() {
+            let tip = project(center + *ax * world_len).unwrap_or(center_screen);
+            axis_tips[i] = tip;
+            let d = tip - center_screen;
+            axis_dirs[i] = if d.length_sq() > 1e-4 { d.normalized() } else { egui::Vec2::X };
+        }
+        let ring_radius = world_len * 0.92;
+        let ring_ref = [(Vec3::Y, Vec3::Z), (Vec3::X, Vec3::Z), (Vec3::X, Vec3::Y)];
+        let mut ring_points: [Vec<egui::Pos2>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for (i, (u, v)) in ring_ref.iter().enumerate() {
+            let mut pts = Vec::with_capacity(65);
+            let n = 64;
+            for k in 0..=n {
+                let th = k as f32 / n as f32 * std::f32::consts::TAU;
+                let p = center + (*u * th.cos() + *v * th.sin()) * ring_radius;
+                pts.push(project(p).unwrap_or(center_screen));
+            }
+            ring_points[i] = pts;
+        }
+        // Clamp gizmo inside the viewport so handles remain reachable when the object is near an edge.
+        let margin = handle_px + 14.0;
+        let min_x = rect.left() + margin;
+        let max_x = rect.right() - margin;
+        let min_y = rect.top() + margin;
+        let max_y = rect.bottom() - margin;
+        let ox = if min_x <= max_x {
+            center_screen.x.clamp(min_x, max_x) - center_screen.x
+        } else {
+            0.0
+        };
+        let oy = if min_y <= max_y {
+            center_screen.y.clamp(min_y, max_y) - center_screen.y
+        } else {
+            0.0
+        };
+        let mut center_screen = center_screen;
+        if ox != 0.0 || oy != 0.0 {
+            let off = egui::vec2(ox, oy);
+            center_screen += off;
+            for t in &mut axis_tips {
+                *t += off;
+            }
+            for pts in &mut ring_points {
+                for p in pts.iter_mut() {
+                    *p += off;
+                }
+            }
+        }
+        Some(GizmoGeometry {
+            center_screen,
+            axis_tips,
+            axis_dirs,
+            ring_points,
+            px_per_meter,
+            handle_px,
+        })
+    }
+
+    fn process_gizmo(&mut self, ctx: &egui::Context, rect: egui::Rect) {
+        let (pointer, primary_pressed, primary_down, primary_released, shift) = ctx.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.modifiers.shift,
+            )
+        });
+        if let Some(drag) = self.gizmo_drag {
+            if primary_down {
+                if let Some(cur) = pointer {
+                    let mut new_pos = drag.start_pos;
+                    let mut new_rot = drag.start_rot;
+                    let mut new_scale = drag.start_scale;
+                    match drag.mode {
+                        GizmoMode::Translate => {
+                            let along = (cur - drag.start_pointer).dot(drag.axis_screen_dir);
+                            let delta_m = along / drag.px_per_meter.max(1.0);
+                            let mut d_cm = delta_m * 100.0;
+                            if shift {
+                                d_cm = (d_cm / 5.0).round() * 5.0;
+                            }
+                            new_pos[drag.axis] = drag.start_pos[drag.axis] + d_cm;
+                        }
+                        GizmoMode::Rotate => {
+                            let v0 = drag.start_pointer - drag.center_screen;
+                            let v1 = cur - drag.center_screen;
+                            let mut da = v1.y.atan2(v1.x) - v0.y.atan2(v0.x);
+                            while da > std::f32::consts::PI {
+                                da -= std::f32::consts::TAU;
+                            }
+                            while da < -std::f32::consts::PI {
+                                da += std::f32::consts::TAU;
+                            }
+                            let mut delta_deg = da.to_degrees();
+                            if shift {
+                                delta_deg = (delta_deg / 15.0).round() * 15.0;
+                            }
+                            new_rot[drag.axis] = drag.start_rot[drag.axis] + delta_deg;
+                        }
+                        GizmoMode::Scale => {
+                            let along = (cur - drag.start_pointer).dot(drag.axis_screen_dir);
+                            let factor = (1.0 + along / drag.handle_px.max(20.0)).clamp(0.02, 50.0);
+                            new_scale[drag.axis] = (drag.start_scale[drag.axis] * factor).clamp(0.01, 50.0);
+                        }
+                    }
+                    if let Some(PickLayer::Accessory(slot)) = self.selected_layer.clone() {
+                        let coord_idx = self.loaded_coord_idx;
+                        if let Some(ap) = self
+                            .card
+                            .coordinates
+                            .get_mut(coord_idx)
+                            .and_then(|c| c.accessories.get_mut(slot))
+                        {
+                            ap.add_move[0] = new_pos;
+                            ap.add_move[1] = new_rot;
+                            ap.add_move[2] = new_scale;
+                            self.loaded_card.coordinates = self.card.coordinates.clone();
+                            self.mesh_dirty = true;
+                        }
+                    }
+                }
+            } else {
+                self.gizmo_drag = None;
+            }
+            self.gizmo_hover_axis = Some(drag.axis);
+            let _ = primary_released;
+            return;
+        }
+        self.gizmo_hover_axis = None;
+        let Some(geom) = self.gizmo_geometry(rect) else {
+            return;
+        };
+        let Some(pos) = pointer else {
+            return;
+        };
+        if !rect.contains(pos) {
+            return;
+        }
+        let hit_radius = 10.0f32;
+        let mut best: Option<(usize, f32)> = None;
+        for axis in 0..3 {
+            let d = if self.gizmo_mode == GizmoMode::Rotate {
+                let pts = &geom.ring_points[axis];
+                let mut md = f32::MAX;
+                for w in pts.windows(2) {
+                    md = md.min(dist_point_segment(pos, w[0], w[1]));
+                }
+                md
+            } else {
+                dist_point_segment(pos, geom.center_screen, geom.axis_tips[axis])
+            };
+            if d < hit_radius && best.map(|b| d < b.1).unwrap_or(true) {
+                best = Some((axis, d));
+            }
+        }
+        self.gizmo_hover_axis = best.map(|b| b.0);
+        if primary_pressed {
+            if let Some((axis, _)) = best {
+                if let Some(PickLayer::Accessory(slot)) = self.selected_layer.clone() {
+                    let coord_idx = self.loaded_coord_idx;
+                    if let Some(ap) = self
+                        .card
+                        .coordinates
+                        .get(coord_idx)
+                        .and_then(|c| c.accessories.get(slot))
+                    {
+                        self.gizmo_drag = Some(GizmoDrag {
+                            axis,
+                            mode: self.gizmo_mode,
+                            start_pointer: pos,
+                            center_screen: geom.center_screen,
+                            axis_screen_dir: geom.axis_dirs[axis],
+                            px_per_meter: geom.px_per_meter,
+                            handle_px: geom.handle_px,
+                            start_pos: ap.add_move[0],
+                            start_rot: ap.add_move[1],
+                            start_scale: ap.add_move[2],
+                        });
+                        self.gizmo_click_suppress = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_transform_gizmo(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(geom) = self.gizmo_geometry(rect) else {
+            return;
+        };
+        let painter = ui.painter_at(rect);
+        let base_colors = [
+            Color32::from_rgb(238, 76, 76),
+            Color32::from_rgb(96, 214, 96),
+            Color32::from_rgb(86, 152, 255),
+        ];
+        let active_axis = self.gizmo_drag.map(|d| d.axis).or(self.gizmo_hover_axis);
+        let col = |i: usize| {
+            if active_axis == Some(i) {
+                Color32::from_rgb(255, 232, 96)
+            } else {
+                base_colors[i]
+            }
+        };
+        match self.gizmo_mode {
+            GizmoMode::Translate => {
+                for i in 0..3 {
+                    let c = col(i);
+                    painter.line_segment([geom.center_screen, geom.axis_tips[i]], Stroke::new(2.0, c));
+                    let dir = geom.axis_dirs[i];
+                    let perp = egui::vec2(-dir.y, dir.x);
+                    let tip = geom.axis_tips[i];
+                    let base = tip - dir * 11.0;
+                    let pts = vec![tip, base + perp * 4.5, base - perp * 4.5];
+                    painter.add(egui::Shape::convex_polygon(pts, c, Stroke::NONE));
+                }
+            }
+            GizmoMode::Rotate => {
+                for i in 0..3 {
+                    let c = col(i);
+                    let stroke = Stroke::new(if active_axis == Some(i) { 2.0 } else { 1.3 }, c);
+                    let pts = &geom.ring_points[i];
+                    for w in pts.windows(2) {
+                        painter.line_segment([w[0], w[1]], stroke);
+                    }
+                }
+            }
+            GizmoMode::Scale => {
+                for i in 0..3 {
+                    let c = col(i);
+                    painter.line_segment([geom.center_screen, geom.axis_tips[i]], Stroke::new(2.0, c));
+                    let r = egui::Rect::from_center_size(geom.axis_tips[i], egui::vec2(8.0, 8.0));
+                    painter.rect_filled(r, CornerRadius::same(1), c);
+                }
+            }
+        }
+        painter.circle_filled(geom.center_screen, 3.0, Color32::from_rgb(245, 248, 255));
     }
 
     fn draw_top_bar(&mut self, ctx: &egui::Context) {
@@ -8121,6 +8476,11 @@ impl KoiRustsuApp {
                                         .color(Color32::from_rgb(165, 175, 198)),
                                 );
                             });
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut self.gizmo_mode, GizmoMode::Translate, "W Move");
+                                ui.selectable_value(&mut self.gizmo_mode, GizmoMode::Rotate, "E Rotate");
+                                ui.selectable_value(&mut self.gizmo_mode, GizmoMode::Scale, "R Scale");
+                            });
                             let mut changed = false;
                             {
                                 let ap = &mut self.card.coordinates[coord_idx].accessories[slot];
@@ -8174,7 +8534,7 @@ impl KoiRustsuApp {
                             }
                             ui.label(
                                 RichText::new(
-                                    "Pos in card units (×0.01 m), Rot degrees, Scale multiplier. Applies to the selected accessory.",
+                                    "拖拽视口坐标轴手柄（W 位移 / E 旋转 / R 缩放，按住 Shift 吸附），或在下方输入数值。Pos 单位 cm，Rot 度，Scale 倍率。",
                                 )
                                 .size(9.5)
                                 .color(Color32::from_rgb(120, 130, 155)),
@@ -8758,6 +9118,7 @@ impl KoiRustsuApp {
                     Color32::WHITE,
                 );
                 self.draw_selection_overlay(ui, rect);
+                self.draw_transform_gizmo(ui, rect);
 
                 // Bottom-center floating Capture Pill (Shot + Rec) — drawn after GPU readback so it never appears in captures
                 {
@@ -8923,7 +9284,8 @@ impl KoiRustsuApp {
 
                 // Mouse orbit / pan / zoom interaction
                 let resp = ui.interact(rect, ui.id().with("viewport_drag"), egui::Sense::click_and_drag());
-                if resp.dragged_by(egui::PointerButton::Primary) {
+                self.process_gizmo(ctx, rect);
+                if self.gizmo_drag.is_none() && resp.dragged_by(egui::PointerButton::Primary) {
                     let d = resp.drag_delta();
                     self.camera.yaw += d.x * 0.008;
                     self.camera.pitch = (self.camera.pitch + d.y * 0.007).clamp(-1.35, 1.35);
@@ -8957,7 +9319,7 @@ impl KoiRustsuApp {
                         }
                     }
                 }
-                if resp.clicked() {
+                if resp.clicked() && !self.gizmo_click_suppress {
                     if let Some(pos) = resp.interact_pointer_pos() {
                         let hit = self.pick_layer_at(pos, rect);
                         crate::logger::info(
@@ -8972,8 +9334,12 @@ impl KoiRustsuApp {
                                 rect.height()
                             ),
                         );
+                        self.gizmo_drag = None;
                         self.selected_layer = hit;
                     }
+                }
+                if ctx.input(|i| i.pointer.primary_released()) {
+                    self.gizmo_click_suppress = false;
                 }
 
                 // Floating Clothing State Menu (top-right of viewport, matching Koikatsu!)
@@ -9856,6 +10222,24 @@ impl eframe::App for KoiRustsuApp {
         }
         if !wants_kb && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.selected_layer = None;
+            self.gizmo_drag = None;
+            self.gizmo_click_suppress = false;
+        }
+        if !wants_kb {
+            let (w, e, r) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::W),
+                    i.key_pressed(egui::Key::E),
+                    i.key_pressed(egui::Key::R),
+                )
+            });
+            if w {
+                self.gizmo_mode = GizmoMode::Translate;
+            } else if e {
+                self.gizmo_mode = GizmoMode::Rotate;
+            } else if r {
+                self.gizmo_mode = GizmoMode::Scale;
+            }
         }
 
         self.poll_backend(ctx);
@@ -10079,6 +10463,17 @@ fn favorite_folder_label(key: &str) -> String {
     } else {
         format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
     }
+}
+
+fn dist_point_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 < 1e-6 {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    let proj = a + ab * t;
+    (p - proj).length()
 }
 
 fn ray_hits_aabb(orig: Vec3, inv_dir: Vec3, min: Vec3, max: Vec3) -> bool {
