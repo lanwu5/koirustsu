@@ -136,10 +136,16 @@ def main():
         dst_dir = os.path.join(a.mods_dir, '_downloaded')
         os.makedirs(dst_dir, exist_ok=True)
         dst = os.path.join(dst_dir, os.path.basename(found))
-        try:
-            shutil.copyfile(found, dst)
-        except Exception:
-            dst = found
+        if os.path.abspath(found) != os.path.abspath(dst):
+            try:
+                if os.path.exists(dst):
+                    os.remove(dst)
+                shutil.move(found, dst)
+            except Exception:
+                try:
+                    shutil.copyfile(found, dst)
+                except Exception:
+                    dst = found
         out['ok'] = True
         out['file'] = dst
         out['message'] = 'fetched from Telegram: %s' % os.path.basename(found)
